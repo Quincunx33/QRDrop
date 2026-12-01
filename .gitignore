@@ -1,0 +1,13 @@
+node_modules/
+**/node_modules/
+core/target/
+dist/
+build/
+.vite/
+.tanstack/
+.vercel/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store

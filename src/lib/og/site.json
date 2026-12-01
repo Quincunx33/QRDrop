@@ -1,0 +1,5 @@
+{
+  "title": "QRDrop",
+  "card": "custom",
+  "description": "Pack a file into QR codes and scan them back. A one-hour link publishes only the codes, never the file."
+}
