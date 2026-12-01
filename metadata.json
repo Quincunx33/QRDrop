@@ -1,0 +1,8 @@
+{
+  "name": "QRDrop",
+  "description": "Offline QR file packaging, scanning, and one-hour QR image sharing.",
+  "permissions": [],
+  "capabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

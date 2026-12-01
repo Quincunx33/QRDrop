@@ -1,7 +1,22 @@
-const CACHE = "qrdrop-shell-v1";
+const CACHE = "qrdrop-shell-v2";
+const PRECACHE_URLS = [
+  "/",
+  "/qrdrop/main.js?v=2",
+  "/qrdrop/core-client.js",
+  "/qrdrop/pipeline.js",
+  "/qrdrop/storage.js",
+  "/qrdrop/zip64.js",
+  "/qrdrop/qr-render.js",
+  "/qrdrop/worker.js?v=2",
+  "/qrdrop/export.js",
+  "/qrdrop/idb.js",
+  "/qrdrop/receive.js",
+  "/core/qrdrop.wasm",
+  "/favicon.svg",
+];
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(["/", "/qrdrop/main.js?v=1", "/favicon.svg"])));
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(PRECACHE_URLS)));
   self.skipWaiting();
 });
 

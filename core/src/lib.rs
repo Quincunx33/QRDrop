@@ -1,11 +1,13 @@
 //! QRDrop core — file packaging, QR symbol coding, Zstandard, Reed-Solomon,
-//! BLAKE3, and XChaCha20-Poly1305.
+//! BLAKE3, Argon2id (V2), and XChaCha20-Poly1305.
 //!
-//! QR payload header is 192 bytes, big-endian. See `HEADER_LEN`.
+//! V1 (`QRD1`) header is 192 bytes; V2 (`QRD2`) supports 32-bit shard counts,
+//! 64-bit file sizes, Argon2id KDF, and bounded-memory streaming blocks.
 //! The FFI blobs exchanged with JavaScript are little-endian and documented
 //! on each exported function.
 
-use std::cell::Cell;
+pub mod v2;
+pub use v2::*;
 
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
@@ -50,9 +52,9 @@ mod wasm_entropy {
     register_custom_getrandom!(fill);
 }
 
-const FLAG_COMPRESS: u8 = 0x01;
-const FLAG_ENCRYPT: u8 = 0x02;
-const FLAG_PARITY: u8 = 0x04;
+pub(crate) const FLAG_COMPRESS: u8 = 0x01;
+pub(crate) const FLAG_ENCRYPT: u8 = 0x02;
+pub(crate) const FLAG_PARITY: u8 = 0x04;
 
 #[derive(Clone, Debug)]
 pub struct Chunk {
@@ -108,7 +110,7 @@ fn default_compress() -> String {
     "auto".into()
 }
 
-fn ecc_from_str(s: &str) -> Result<(EcLevel, u8, &'static str), String> {
+pub(crate) fn ecc_from_str(s: &str) -> Result<(EcLevel, u8, &'static str), String> {
     match s {
         "L" | "l" => Ok((EcLevel::L, 0, "L")),
         "M" | "m" => Ok((EcLevel::M, 1, "M")),
@@ -118,7 +120,7 @@ fn ecc_from_str(s: &str) -> Result<(EcLevel, u8, &'static str), String> {
     }
 }
 
-fn ecc_level(idx: u8) -> EcLevel {
+pub(crate) fn ecc_level(idx: u8) -> EcLevel {
     match idx {
         0 => EcLevel::L,
         1 => EcLevel::M,
@@ -127,7 +129,7 @@ fn ecc_level(idx: u8) -> EcLevel {
     }
 }
 
-fn ecc_name(idx: u8) -> &'static str {
+pub(crate) fn ecc_name(idx: u8) -> &'static str {
     match idx {
         0 => "L",
         1 => "M",
@@ -197,14 +199,14 @@ pub fn qr_capacity(version: u8, ecc_idx: u8) -> usize {
     bytes.min((1usize << count_bits) - 1)
 }
 
-fn encode_qr(payload: &[u8], version: u8, ecc: EcLevel) -> Result<QrCode, String> {
+pub(crate) fn encode_qr(payload: &[u8], version: u8, ecc: EcLevel) -> Result<QrCode, String> {
     let mut bits = qrcode::bits::Bits::new(Version::Normal(version as i16));
     bits.push_byte_data(payload).map_err(|e| format!("QR encode failed: {e}"))?;
     bits.push_terminator(ecc).map_err(|e| format!("QR encode failed: {e}"))?;
     QrCode::with_bits(bits, ecc).map_err(|e| format!("QR encode failed: {e}"))
 }
 
-fn decode_hex(s: &str, expect: usize) -> Result<Vec<u8>, String> {
+pub(crate) fn decode_hex(s: &str, expect: usize) -> Result<Vec<u8>, String> {
     let s = s.trim();
     if s.len() != expect * 2 {
         return Err(format!("expected {expect} bytes ({e} hex chars)", e = expect * 2));
@@ -225,7 +227,7 @@ fn decode_hex(s: &str, expect: usize) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn hex32(bytes: &[u8]) -> String {
+pub(crate) fn hex32(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
@@ -277,7 +279,7 @@ fn shard_mac(shard: &[u8]) -> [u8; 8] {
     m
 }
 
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -454,7 +456,7 @@ fn parse_header(payload: &[u8]) -> Result<(ParsedHeader, Vec<u8>), String> {
     ))
 }
 
-fn pack_modules(code: &QrCode) -> Vec<u8> {
+pub(crate) fn pack_modules(code: &QrCode) -> Vec<u8> {
     let w = code.width();
     let bits = w * w;
     let mut out = vec![0u8; bits.div_ceil(8)];
@@ -470,20 +472,24 @@ fn pack_modules(code: &QrCode) -> Vec<u8> {
     out
 }
 
-fn validate_name(name: &str) -> Result<(), String> {
+pub(crate) fn validate_name_cap(name: &str, cap: usize) -> Result<(), String> {
     if name.is_empty() {
         return Err("file name is empty".into());
     }
-    if name.as_bytes().len() > NAME_CAP {
+    if name.as_bytes().len() > cap {
         return Err(format!(
-            "file name is {n} bytes; the QR header holds {NAME_CAP}. Rename the file — it was not shortened.",
+            "file name is {n} bytes; the QR header holds {cap}. Rename the file — it was not shortened.",
             n = name.as_bytes().len()
         ));
     }
-    if name.chars().any(|c| c.is_control() || c == '/' || c == '\\') {
-        return Err("file name cannot contain slashes or control characters".into());
+    if name == "." || name == ".." || name.chars().any(|c| c.is_control() || c == '/' || c == '\\') {
+        return Err("file name cannot contain path segments, slashes, or control characters".into());
     }
     Ok(())
+}
+
+fn validate_name(name: &str) -> Result<(), String> {
+    validate_name_cap(name, NAME_CAP)
 }
 
 pub fn package_file(meta_json: &str, file: &[u8]) -> Result<Package, String> {
@@ -716,6 +722,7 @@ pub fn package_file(meta_json: &str, file: &[u8]) -> Result<Package, String> {
 
 fn header_json(h: &ParsedHeader) -> Value {
     json!({
+        "protoVersion": 1,
         "transferId": hex32(&h.transfer_id),
         "index": h.index,
         "dataShards": h.global_data,
@@ -736,6 +743,10 @@ fn header_json(h: &ParsedHeader) -> Value {
 }
 
 pub fn inspect_payload(payload: &[u8]) -> Result<Value, String> {
+    if payload.len() >= 4 && &payload[0..4] == MAGIC_V2 {
+        let (h, _) = parse_header_v2(payload)?;
+        return Ok(v2_header_json(&h));
+    }
     let (h, _) = parse_header(payload)?;
     Ok(header_json(&h))
 }
@@ -750,6 +761,9 @@ pub fn assemble_payloads(password: &str, payloads: &[Vec<u8>]) -> AssembleResult
 fn assemble_inner(password: &str, payloads: &[Vec<u8>]) -> Result<AssembleResult, String> {
     if payloads.is_empty() {
         return Ok(AssembleResult::NeedMore { missing: vec![] });
+    }
+    if payloads[0].len() >= 4 && &payloads[0][0..4] == MAGIC_V2 {
+        return assemble_v2_inner(password, payloads);
     }
     let mut parsed: Vec<(ParsedHeader, Vec<u8>)> = Vec::new();
     for p in payloads {
@@ -1148,6 +1162,385 @@ pub unsafe extern "C" fn qrd_decode_gray(ptr: *const u8, len: u32, width: u32, h
         Ok(bytes) => finish(bytes),
         Err(e) => fail(&e),
     }
+}
+
+fn assemble_v2_inner(password: &str, payloads: &[Vec<u8>]) -> Result<AssembleResult, String> {
+    let mut by_idx: std::collections::HashMap<u32, Vec<u8>> = std::collections::HashMap::new();
+    let mut head_opt: Option<V2ParsedHeader> = None;
+    for p in payloads {
+        let (h, shard) = parse_header_v2(p)?;
+        if let Some(ref head) = head_opt {
+            if h.transfer_id != head.transfer_id
+                || h.file_blake3 != head.file_blake3
+                || h.global_data != head.global_data
+                || h.global_total != head.global_total
+                || h.shard_len != head.shard_len
+                || h.group_cap != head.group_cap
+                || h.parity_permille != head.parity_permille
+                || h.original_size != head.original_size
+                || h.stored_size != head.stored_size
+                || h.block_size != head.block_size
+                || h.salt != head.salt
+                || h.name != head.name
+                || (h.flags & !FLAG_PARITY) != (head.flags & !FLAG_PARITY)
+            {
+                return Err("v2 chunk metadata does not match the rest of this transfer".into());
+            }
+        } else {
+            head_opt = Some(h.clone());
+        }
+        if let Some(prev) = by_idx.get(&h.index) {
+            if prev != &shard {
+                return Err(format!("two different payloads claim v2 chunk {}", h.index));
+            }
+        } else {
+            by_idx.insert(h.index, shard);
+        }
+    }
+    let head = head_opt.ok_or("no v2 payloads")?;
+    let plan = plan_groups_large(
+        head.global_data as usize,
+        u32::from(head.parity_permille),
+        head.group_cap as usize,
+    )?;
+    let expected_total: usize = plan.iter().map(|(d, p)| d + p).sum();
+    if expected_total != head.global_total as usize {
+        return Err("declared v2 QR count does not match the Reed-Solomon plan".into());
+    }
+    let mut missing_u16 = Vec::new();
+    let mut cursor = 0u32;
+    let mut need_more = false;
+    for &(d, p) in &plan {
+        let mut have = 0usize;
+        for i in 0..(d + p) {
+            let idx = cursor + i as u32;
+            if by_idx.contains_key(&idx) {
+                have += 1;
+            } else if missing_u16.len() < 4096 && idx <= u16::MAX as u32 {
+                missing_u16.push(idx as u16);
+            }
+        }
+        if have < d {
+            need_more = true;
+        }
+        cursor += (d + p) as u32;
+    }
+    if need_more {
+        return Ok(AssembleResult::NeedMore { missing: missing_u16 });
+    }
+    let mut dec = match StreamingV2Decoder::new(head.clone(), password) {
+        Ok(d) => d,
+        Err(msg) => return Ok(AssembleResult::Failed { code: 4, message: msg }),
+    };
+    let mut plain = Vec::with_capacity((head.original_size as usize).min(64 * 1024 * 1024));
+    cursor = 0;
+    for (d, p) in plan {
+        let mut slots = Vec::with_capacity(d + p);
+        for i in 0..(d + p) {
+            slots.push(by_idx.remove(&(cursor + i as u32)));
+        }
+        let rec = rs_reconstruct_v2_group(d, p, head.shard_len as usize, slots)?;
+        match dec.feed_stored(&rec) {
+            Ok(chunk) => plain.extend_from_slice(&chunk),
+            Err(message) => return Ok(AssembleResult::Failed { code: 4, message }),
+        }
+        cursor += (d + p) as u32;
+    }
+    let blake3 = match dec.finish() {
+        Ok(h) => h,
+        Err(message) => return Ok(AssembleResult::Failed { code: 3, message }),
+    };
+    Ok(AssembleResult::File {
+        name: head.name,
+        bytes: plain,
+        blake3,
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn qrd_v2_header_len(name_ptr: *const u8, name_len: u32) -> u32 {
+    match view(name_ptr, name_len).ok().and_then(|b| std::str::from_utf8(b).ok()) {
+        Some(name) => v2_header_len(name) as u32,
+        None => (V2_FIXED_HEADER_LEN + name_len as usize) as u32,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn qrd_v2_plan_estimate(meta_ptr: *const u8, meta_len: u32) -> u64 {
+    let result: Result<Vec<u8>, String> = (|| {
+        let meta = view(meta_ptr, meta_len)?;
+        let meta_str = std::str::from_utf8(meta).map_err(|_| "options not UTF-8".to_string())?;
+        let val = estimate_v2_plan(meta_str)?;
+        let mut out = vec![1u8];
+        out.extend(serde_json::to_vec(&val).map_err(|e| e.to_string())?);
+        Ok(out)
+    })();
+    match result {
+        Ok(bytes) => finish(bytes),
+        Err(e) => fail(&e),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn qrd_v2_enc_new(
+    meta_ptr: *const u8,
+    meta_len: u32,
+    original_size_lo: u32,
+    original_size_hi: u32,
+) -> u64 {
+    let original_size = (u64::from(original_size_hi) << 32) | u64::from(original_size_lo);
+    let result: Result<Vec<u8>, String> = (|| {
+        let meta = view(meta_ptr, meta_len)?;
+        let meta_str = std::str::from_utf8(meta).map_err(|_| "options not UTF-8".to_string())?;
+        let enc = StreamingV2Encoder::new(meta_str, original_size)?;
+        let handle = insert_encoder(enc);
+        let mut out = Vec::with_capacity(5);
+        out.push(1);
+        out.extend_from_slice(&le_u32(handle));
+        Ok(out)
+    })();
+    match result {
+        Ok(bytes) => finish(bytes),
+        Err(e) => fail(&e),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn qrd_v2_enc_feed(handle: u32, ptr: *const u8, len: u32) -> u64 {
+    let result: Result<Vec<u8>, String> = (|| {
+        let slice = view(ptr, len)?;
+        let framed = with_encoder(handle, |enc| enc.feed(slice))?;
+        let mut out = Vec::with_capacity(1 + framed.len());
+        out.push(1);
+        out.extend_from_slice(&framed);
+        Ok(out)
+    })();
+    match result {
+        Ok(bytes) => finish(bytes),
+        Err(e) => fail(&e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qrd_v2_enc_finish(handle: u32) -> u64 {
+    let result: Result<Vec<u8>, String> = (|| {
+        let (tail, spec) = with_encoder(handle, |enc| enc.finish())?;
+        let json = serde_json::to_vec(&spec).map_err(|e| e.to_string())?;
+        let mut out = Vec::with_capacity(1 + 4 + json.len() + 4 + tail.len());
+        out.push(1);
+        out.extend_from_slice(&le_u32(json.len() as u32));
+        out.extend_from_slice(&json);
+        out.extend_from_slice(&le_u32(tail.len() as u32));
+        out.extend_from_slice(&tail);
+        Ok(out)
+    })();
+    remove_encoder(handle);
+    match result {
+        Ok(bytes) => finish(bytes),
+        Err(e) => fail(&e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qrd_v2_enc_free(handle: u32) {
+    remove_encoder(handle);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn qrd_v2_rs_encode_group(
+    spec_ptr: *const u8,
+    spec_len: u32,
+    gdata: u32,
+    gparity: u32,
+    start_index: u32,
+    data_ptr: *const u8,
+    data_len: u32,
+    render_bitmaps: u32,
+) -> u64 {
+    let result: Result<Vec<u8>, String> = (|| {
+        let spec_bytes = view(spec_ptr, spec_len)?;
+        let spec: V2TransferSpec =
+            serde_json::from_slice(spec_bytes).map_err(|e| format!("invalid spec JSON: {e}"))?;
+        let data = view(data_ptr, data_len)?;
+        let shards = rs_encode_v2_group(
+            &spec,
+            gdata as usize,
+            gparity as usize,
+            start_index,
+            data,
+            render_bitmaps != 0,
+        )?;
+        let mut out = Vec::with_capacity(5 + shards.len() * (spec.shard_len as usize + 256));
+        out.push(1);
+        out.extend_from_slice(&le_u32(shards.len() as u32));
+        for s in shards {
+            out.extend_from_slice(&le_u32(s.index));
+            out.push(s.flags);
+            out.push(s.version);
+            out.push(s.ecc);
+            out.extend_from_slice(&le_u16(s.width));
+            out.extend_from_slice(&le_u32(s.payload.len() as u32));
+            out.extend_from_slice(&s.payload);
+            out.extend_from_slice(&le_u32(s.bitmap.len() as u32));
+            out.extend_from_slice(&s.bitmap);
+        }
+        Ok(out)
+    })();
+    match result {
+        Ok(bytes) => finish(bytes),
+        Err(e) => fail(&e),
+    }
+}
+
+/// Batch QR encoder for worker pools.
+/// Input: u32 count, then repeated (u8 version, u8 ecc, u32 payloadLen, payloadBytes)
+/// Output: status(1), u32 count, then repeated (u16 width, u32 bitmapLen, bitmapBytes)
+#[no_mangle]
+pub unsafe extern "C" fn qrd_v2_render_qr_batch(ptr: *const u8, len: u32) -> u64 {
+    let result: Result<Vec<u8>, String> = (|| {
+        let buf = view(ptr, len)?;
+        if buf.len() < 4 {
+            return Err("truncated batch buffer".into());
+        }
+        let count = read_u32_le(buf, 0)? as usize;
+        let mut at = 4usize;
+        let mut items = Vec::with_capacity(count);
+        for _ in 0..count {
+            if at + 6 > buf.len() {
+                return Err("truncated batch item".into());
+            }
+            let version = buf[at];
+            let ecc = buf[at + 1];
+            let plen = read_u32_le(buf, at + 2)? as usize;
+            at += 6;
+            if at + plen > buf.len() {
+                return Err("truncated batch payload".into());
+            }
+            items.push((version, ecc, &buf[at..at + plen]));
+            at += plen;
+        }
+        let rendered = render_qr_batch(&items)?;
+        let mut out = Vec::with_capacity(5 + rendered.len() * 4100);
+        out.push(1);
+        out.extend_from_slice(&le_u32(rendered.len() as u32));
+        for (w, bmp) in rendered {
+            out.extend_from_slice(&le_u16(w));
+            out.extend_from_slice(&le_u32(bmp.len() as u32));
+            out.extend_from_slice(&bmp);
+        }
+        Ok(out)
+    })();
+    match result {
+        Ok(bytes) => finish(bytes),
+        Err(e) => fail(&e),
+    }
+}
+
+/// Input: for each of `gdata + gparity` slots: u8 present (0/1), if present: u32 len + bytes.
+#[no_mangle]
+pub unsafe extern "C" fn qrd_v2_rs_reconstruct_group(
+    gdata: u32,
+    gparity: u32,
+    shard_len: u32,
+    ptr: *const u8,
+    len: u32,
+) -> u64 {
+    let result: Result<Vec<u8>, String> = (|| {
+        let buf = view(ptr, len)?;
+        let total = (gdata + gparity) as usize;
+        let mut slots = Vec::with_capacity(total);
+        let mut at = 0usize;
+        for _ in 0..total {
+            if at >= buf.len() {
+                return Err("truncated RS slot stream".into());
+            }
+            let present = buf[at];
+            at += 1;
+            if present == 0 {
+                slots.push(None);
+            } else {
+                let slen = read_u32_le(buf, at)? as usize;
+                at += 4;
+                if at + slen > buf.len() {
+                    return Err("truncated RS slot bytes".into());
+                }
+                slots.push(Some(buf[at..at + slen].to_vec()));
+                at += slen;
+            }
+        }
+        let data = rs_reconstruct_v2_group(gdata as usize, gparity as usize, shard_len as usize, slots)?;
+        let mut out = Vec::with_capacity(1 + data.len());
+        out.push(1);
+        out.extend_from_slice(&data);
+        Ok(out)
+    })();
+    match result {
+        Ok(bytes) => finish(bytes),
+        Err(e) => fail(&e),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn qrd_v2_dec_new(
+    sample_payload_ptr: *const u8,
+    sample_payload_len: u32,
+    pass_ptr: *const u8,
+    pass_len: u32,
+) -> u64 {
+    let result: Result<Vec<u8>, String> = (|| {
+        let sample = view(sample_payload_ptr, sample_payload_len)?;
+        let pass_bytes = view(pass_ptr, pass_len)?;
+        let password =
+            std::str::from_utf8(pass_bytes).map_err(|_| "password is not UTF-8".to_string())?;
+        let (head, _) = parse_header_v2(sample)?;
+        let dec = StreamingV2Decoder::new(head, password)?;
+        let handle = insert_decoder(dec);
+        let mut out = Vec::with_capacity(5);
+        out.push(1);
+        out.extend_from_slice(&le_u32(handle));
+        Ok(out)
+    })();
+    match result {
+        Ok(bytes) => finish(bytes),
+        Err(e) => fail(&e),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn qrd_v2_dec_feed(handle: u32, ptr: *const u8, len: u32) -> u64 {
+    let result: Result<Vec<u8>, String> = (|| {
+        let data = view(ptr, len)?;
+        let plain = with_decoder(handle, |dec| dec.feed_stored(data))?;
+        let mut out = Vec::with_capacity(1 + plain.len());
+        out.push(1);
+        out.extend_from_slice(&plain);
+        Ok(out)
+    })();
+    match result {
+        Ok(bytes) => finish(bytes),
+        Err(e) => fail(&e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qrd_v2_dec_finish(handle: u32) -> u64 {
+    let result: Result<Vec<u8>, String> = (|| {
+        let digest = with_decoder(handle, |dec| dec.finish())?;
+        let mut out = Vec::with_capacity(1 + 32);
+        out.push(1);
+        out.extend_from_slice(&digest);
+        Ok(out)
+    })();
+    remove_decoder(handle);
+    match result {
+        Ok(bytes) => finish(bytes),
+        Err(e) => fail(&e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qrd_v2_dec_free(handle: u32) {
+    remove_decoder(handle);
 }
 
 #[no_mangle]

@@ -7,11 +7,12 @@
     "nf3": "0.3.17"
   },
   "scripts": {
-    "dev": "node scripts/with-app-env.mjs vite dev --host 0.0.0.0 --port 8080",
+    "dev": "node scripts/with-app-env.mjs vite dev --host 0.0.0.0 --port 3000",
     "build": "node scripts/with-app-env.mjs vite build && npm run db:migrate",
     "db:migrate": "node scripts/migrate.mjs",
     "build:dev": "node scripts/with-app-env.mjs vite build --mode development",
     "build:pages": "node scripts/build-pages.mjs",
+    "preflight:pages": "node scripts/preflight-pages.mjs",
     "preview:pages": "npx --yes wrangler@4.169.1 pages dev dist",
     "deploy:pages": "npm run build:pages && npx --yes wrangler@4.169.1 pages deploy dist",
     "preview": "node scripts/with-app-env.mjs vite preview",
@@ -19,7 +20,9 @@
     "preview:stop": "node scripts/preview.mjs stop",
     "typecheck": "tsc --noEmit",
     "check:auth": "node scripts/check-auth-invariant.mjs",
-    "test": "node --test 'scripts/**/*.test.mjs' && node --experimental-strip-types --test src/lib/app-data/app-data.test.ts src/lib/app-data/readiness-schedule.test.ts src/lib/auth/gate-identity.test.ts src/lib/auth/sign-in-gate.test.ts src/lib/preview-path-prefix.test.ts",
+    "test:qrdrop": "node --test public/qrdrop/zip64.test.mjs && node --experimental-strip-types --test src/lib/shares/shares.server.test.ts",
+    "test:e2e": "node scripts/e2e-qrdrop.mjs",
+    "test": "node --test 'scripts/**/*.test.mjs' public/qrdrop/zip64.test.mjs && node --experimental-strip-types --test src/lib/app-data/app-data.test.ts src/lib/app-data/readiness-schedule.test.ts src/lib/auth/gate-identity.test.ts src/lib/auth/sign-in-gate.test.ts src/lib/preview-path-prefix.test.ts src/lib/shares/shares.server.test.ts",
     "lint": "eslint .",
     "format": "prettier --write ."
   },
@@ -56,7 +59,7 @@
     "@tanstack/react-table": "^8.21.0",
     "@tanstack/router-plugin": "^1.168.0",
     "@vitejs/plugin-react": "^5.2.0",
-    "better-auth": "~1.6.30",
+    "better-auth": "^1.7.7",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",

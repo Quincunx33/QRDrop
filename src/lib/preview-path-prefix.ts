@@ -15,7 +15,8 @@ const PATH_BASED_PREVIEW_HOSTS = new Set([
 const PORT_ID_PREFIX = /^\/hds-[a-z0-9]+-\d+-[a-z0-9]+(?=\/|$)/i;
 
 export function previewPathPrefix(hostname: string, pathname: string): string | undefined {
-  if (!PATH_BASED_PREVIEW_HOSTS.has(hostname.toLowerCase())) return undefined;
+  const host = hostname.toLowerCase();
+  if (!PATH_BASED_PREVIEW_HOSTS.has(host) && !host.endsWith(".genai.mil")) return undefined;
   return PORT_ID_PREFIX.exec(pathname)?.[0];
 }
 

@@ -11,6 +11,7 @@ name = "qrdrop_core"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
 blake3 = { version = "1", default-features = false }
 chacha20poly1305 = "0.10"
 qrcode = "0.14"
@@ -19,12 +20,13 @@ rqrr = "0.8"
 rusty_zstd = "0.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+zeroize = { version = "1.8", features = ["zeroize_derive"] }
 # Custom getrandom is only the wasm32-unknown-unknown link stub.
-# File keys are derived from caller-supplied salt, never from this crate's RNG.
+# File keys and salts are always supplied by caller CSPRNG (Web Crypto).
 getrandom = { version = "0.2.17", features = ["custom"] }
 
 [profile.release]
-opt-level = "z"
+opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"

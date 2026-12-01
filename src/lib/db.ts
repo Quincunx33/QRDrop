@@ -31,6 +31,7 @@ function isCloudflareRuntime(): boolean {
 export interface Sql {
   <T = Record<string, unknown>>(strings: TemplateStringsArray, ...values: unknown[]): Promise<T[]>;
   query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T[]>;
+  tx?<T>(fn: (txSql: Sql) => Promise<T>): Promise<T>;
 }
 
 /**
@@ -67,7 +68,10 @@ const identity = (v: string) => v;
 type Run = <T>(text: string, params: unknown[]) => Promise<T[]>;
 
 /** Wrap a query runner in the tagged-template + `.query()` `Sql` surface. */
-function toSql(run: Run): Sql {
+function toSql(
+  run: Run,
+  txRunner?: <T>(fn: (txSql: Sql) => Promise<T>) => Promise<T>,
+): Sql {
   const sql = (async <T = Record<string, unknown>>(
     strings: TemplateStringsArray,
     ...values: unknown[]
@@ -79,6 +83,7 @@ function toSql(run: Run): Sql {
   }) as unknown as Sql;
   sql.query = <T = Record<string, unknown>>(text: string, params: unknown[] = []) =>
     run<T>(text, params);
+  if (txRunner) sql.tx = txRunner;
   return sql;
 }
 
@@ -95,10 +100,30 @@ function createNeonSql(connectionString: string): Promise<Sql> {
     types.setTypeParser(OID_DATE, identity);
     types.setTypeParser(OID_INTERVAL, identity);
     const pool = new Pool({ connectionString });
-    return toSql(async <T>(text: string, params: unknown[]) => {
-      const res = await pool.query(text, params);
-      return res.rows as T[];
-    });
+    return toSql(
+      async <T>(text: string, params: unknown[]) => {
+        const res = await pool.query(text, params);
+        return res.rows as T[];
+      },
+      async <T>(fn: (txSql: Sql) => Promise<T>) => {
+        const client = await pool.connect();
+        try {
+          await client.query("begin");
+          const txSql = toSql(async <U>(text: string, params: unknown[]) => {
+            const res = await client.query(text, params);
+            return res.rows as U[];
+          });
+          const out = await fn(txSql);
+          await client.query("commit");
+          return out;
+        } catch (err) {
+          await client.query("rollback").catch(() => undefined);
+          throw err;
+        } finally {
+          client.release();
+        }
+      },
+    );
   })().catch((err) => {
     globalRef.__pgSqlPromise__ = undefined;
     throw err;
@@ -173,10 +198,20 @@ async function createPgliteSql(): Promise<Sql> {
   globalRef.__pgliteMigrateChain__ = pass;
   await pass;
 
-  return toSql(async <T>(text: string, params: unknown[]) => {
-    const result = await pg.query<T>(text, params);
-    return result.rows;
-  });
+  return toSql(
+    async <T>(text: string, params: unknown[]) => {
+      const result = await pg.query<T>(text, params);
+      return result.rows;
+    },
+    async <T>(fn: (txSql: Sql) => Promise<T>) =>
+      pg.transaction(async (tx) => {
+        const txSql = toSql(async <U>(text: string, params: unknown[]) => {
+          const result = await tx.query<U>(text, params);
+          return result.rows;
+        });
+        return fn(txSql);
+      }),
+  );
 }
 
 let sqlPromise: Promise<Sql> | null = null;
@@ -192,7 +227,7 @@ async function createSql(): Promise<Sql> {
   if (connectionString) return createNeonSql(connectionString);
   if (isCloudflareRuntime()) {
     throw new Error(
-      "Cloudflare Pages requires a durable Postgres DATABASE_URL or HYPERDRIVE binding; PGLite memory is not persistent there.",
+      "Cloudflare Pages requires a durable Postgres DATABASE_URL secret or a configured HYPERDRIVE binding in wrangler.jsonc (and matching Cloudflare dashboard binding); PGLite isolate memory is non-persistent.",
     );
   }
   return createPgliteSql();

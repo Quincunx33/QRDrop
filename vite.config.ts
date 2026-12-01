@@ -85,7 +85,7 @@ function authPopupPlugin(): Plugin {
           }
 
           const host = String(
-            req.headers["x-forwarded-host"] ?? req.headers.host ?? "localhost:8080",
+            req.headers["x-forwarded-host"] ?? req.headers.host ?? "localhost:3000",
           );
           const proto = String(
             req.headers["x-forwarded-proto"] ??
@@ -146,19 +146,13 @@ function authPopupPlugin(): Plugin {
 // The dev server starts once `src/router.tsx` and `src/routes/` exist — see
 // AGENTS.md § "First scaffold".
 export default defineConfig(({ command, isPreview }) => ({
-  // `cloudflare:workers` is a Workers runtime builtin, not a package that Vite
-  // can resolve during compilation. Keep it external only for Pages builds.
-  ...(process.env.NITRO_PRESET === "cloudflare_pages"
-    ? {
-        ssr: { external: ["cloudflare:workers"] },
-        build: { rolldownOptions: { external: ["cloudflare:workers"] } },
-      }
-    : {}),
+  ssr: { external: ["cloudflare:workers"] },
+  build: { rolldownOptions: { external: ["cloudflare:workers"] } },
   server: {
     host: "0.0.0.0",
-    port: 8080,
+    port: 3000,
     strictPort: true,
-    allowedHosts: ["8080-it4kyhszlab9kifqf8o13-27bb2739.us5.manus.computer"],
+    allowedHosts: true,
   },
   preview: {
     host: "127.0.0.1",
@@ -166,6 +160,19 @@ export default defineConfig(({ command, isPreview }) => ({
     strictPort: true,
   },
   resolve: { tsconfigPaths: true },
+  optimizeDeps: {
+    include: [
+      "react",
+      "react-dom",
+      "react-dom/client",
+      "react/jsx-runtime",
+      "react/jsx-dev-runtime",
+      "@tanstack/react-router",
+      "@tanstack/react-start",
+      "lucide-react",
+      "zod",
+    ],
+  },
   plugins: [
     pgliteBootstrapPlugin(),
     // Before tanstackStart so /auth/popup never falls through to the SPA.

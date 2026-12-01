@@ -3,6 +3,11 @@
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat", "nodejs_compat_populate_process_env"],
   "vars": {
-    "QRDROP_CLOUDFLARE_RUNTIME": "true",
-  },
+    "QRDROP_CLOUDFLARE_RUNTIME": "true"
+  }
+  // To enable durable Postgres on Cloudflare Pages in production, create a Hyperdrive
+  // configuration (`npx wrangler hyperdrive create ...`) and uncomment below with your ID:
+  // ,"hyperdrive": [
+  //   { "binding": "HYPERDRIVE", "id": "<your-hyperdrive-config-id>" }
+  // ]
 }

@@ -1,12 +1,8 @@
 import { unpackModules } from "./core-client.js";
+import { bitmapToSvg, crc32Fast } from "./qr-render.js";
 
 export function crc32(bytes) {
-  let c = 0xffffffff;
-  for (let i = 0; i < bytes.length; i += 1) {
-    c ^= bytes[i];
-    for (let k = 0; k < 8; k += 1) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
-  }
-  return (c ^ 0xffffffff) >>> 0;
+  return crc32Fast(bytes);
 }
 
 export function zipStore(files) {
@@ -76,6 +72,26 @@ export function paint(canvas, rows, scale, fg, bg, quiet = 4) {
   return ctx;
 }
 
+export function paintBitmap(canvas, bitmap, width, scale = 5, fg = "#111815", bg = "#ffffff", quiet = 4) {
+  const side = width + quiet * 2;
+  canvas.width = side * scale;
+  canvas.height = side * scale;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = fg;
+  let i = 0;
+  for (let y = 0; y < width; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      if ((bitmap[i >> 3] >> (7 - (i & 7))) & 1) {
+        ctx.fillRect((x + quiet) * scale, (y + quiet) * scale, scale, scale);
+      }
+      i += 1;
+    }
+  }
+  return ctx;
+}
+
 export function chunkRows(chunk) {
   return unpackModules(chunk.bitmap, chunk.width);
 }
@@ -92,6 +108,8 @@ export function toSvg(rows, fg, bg, scale = 8) {
   }
   return `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${side}" height="${side}" viewBox="0 0 ${side} ${side}"><rect width="100%" height="100%" fill="${bg}"/><path fill="${fg}" d="${d}"/></svg>`;
 }
+
+export { bitmapToSvg };
 
 export function canvasBlob(canvas, type = "image/png") {
   return new Promise((resolve, reject) => {
@@ -216,8 +234,7 @@ export function encodeBundle({ qrType, fileName, fileSize, qrCount, assets }) {
   return out;
 }
 
-export function downloadBytes(bytes, filename, type) {
-  const blob = new Blob([bytes], { type });
+export function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -226,5 +243,9 @@ export function downloadBytes(bytes, filename, type) {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+export function downloadBytes(bytes, filename, type) {
+  downloadBlob(new Blob([bytes], { type }), filename);
 }

@@ -1,9 +1,13 @@
+import { computeCoverage } from "./pipeline.js";
+
 export function createReceiveState() {
   return {
     phase: "idle",
     transferId: null,
     meta: null,
     shards: new Map(),
+    bitset: null,
+    received: 0,
     duplicates: 0,
     rejected: 0,
     foreign: 0,
@@ -27,6 +31,7 @@ export function ingest(state, items) {
     if (!state.transferId) {
       state.transferId = info.transferId;
       state.meta = info;
+      state.bitset = new Uint8Array(Math.ceil(info.totalShards / 8));
       state.phase = "scanning";
     } else if (!sameTransfer(state.meta, info)) {
       state.rejected += 1;
@@ -38,6 +43,8 @@ export function ingest(state, items) {
       continue;
     }
     state.shards.set(info.index, item.payload);
+    if (state.bitset) state.bitset[info.index >> 3] |= 1 << (info.index & 7);
+    state.received = state.shards.size;
   }
   return state;
 }
@@ -49,36 +56,16 @@ function sameTransfer(a, b) {
     a.totalShards === b.totalShards &&
     a.shardLen === b.shardLen &&
     a.originalSize === b.originalSize &&
+    (a.protoVersion || 1) === (b.protoVersion || 1) &&
     a.name === b.name
   );
 }
 
 export function coverage(state) {
-  const meta = state.meta;
-  if (!meta) {
-    return {
-      received: 0,
-      total: 0,
-      missing: [],
-      duplicates: state.duplicates,
-      percent: 0,
-      ready: false,
-    };
-  }
-  const missing = [];
-  for (let i = 0; i < meta.totalShards; i += 1) {
-    if (!state.shards.has(i)) missing.push(i);
-  }
-  const received = state.shards.size;
-  const percent = meta.dataShards
-    ? Math.min(100, Math.floor((Math.min(received, meta.dataShards) / meta.dataShards) * 100))
-    : 0;
+  const cov = computeCoverage(state);
   return {
-    received,
-    total: meta.totalShards,
-    missing,
+    ...cov,
+    total: cov.totalShards,
     duplicates: state.duplicates,
-    percent,
-    ready: received >= meta.dataShards,
   };
 }
