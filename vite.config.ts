@@ -22,9 +22,9 @@ function hasGlobbedMigrations(root: string): boolean {
 }
 
 /**
- * Finish PGLite bootstrap during dev-server setup (before traffic). Vite awaits
- * async `configureServer` hooks. Production: `src/lib/db` kicks `ensureDbReady`
- * on import.
+ * Finish local PGLite bootstrap during dev-server setup (before traffic). Vite
+ * awaits async `configureServer` hooks. Production database connections are
+ * initialized lazily when a request first uses them.
  *
  * Vite awaiting the hook puts this on time-to-first-render, so an app with no
  * migrations — no schema to apply — skips it entirely rather than paying for a
@@ -146,6 +146,14 @@ function authPopupPlugin(): Plugin {
 // The dev server starts once `src/router.tsx` and `src/routes/` exist — see
 // AGENTS.md § "First scaffold".
 export default defineConfig(({ command, isPreview }) => ({
+  // `cloudflare:workers` is a Workers runtime builtin, not a package that Vite
+  // can resolve during compilation. Keep it external only for Pages builds.
+  ...(process.env.NITRO_PRESET === "cloudflare_pages"
+    ? {
+        ssr: { external: ["cloudflare:workers"] },
+        build: { rolldownOptions: { external: ["cloudflare:workers"] } },
+      }
+    : {}),
   server: {
     host: "0.0.0.0",
     port: 8080,
@@ -171,7 +179,7 @@ export default defineConfig(({ command, isPreview }) => ({
     ...(command === "build" || isPreview
       ? [
           nitro({
-            preset: "vercel",
+            preset: process.env.NITRO_PRESET ?? "vercel",
             // Auto-registers server/middleware/* (the PWA install page +
             // manifest + head-tag middleware). Nitro v3 defaults serverDir to
             // false, so removing this silently unwires /?install=1 on deploys.

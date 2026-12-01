@@ -3,20 +3,22 @@ import { pendingMigrations } from "../../scripts/migration-plan.mjs";
 /** Which database backend is active. */
 export type DbSource = "neon" | "pglite";
 
-// An empty/whitespace DATABASE_URL (an easy misconfig in deploy UIs) must mean
-// "unset" — otherwise production would silently run on the PGLite fallback.
-const rawDatabaseUrl =
-  typeof process !== "undefined" ? process.env.DATABASE_URL : undefined;
-const databaseUrl =
-  rawDatabaseUrl && rawDatabaseUrl.trim() ? rawDatabaseUrl : undefined;
+// Read configuration when a request uses the database. Edge runtimes inject
+// bindings at request time, so module-scope environment reads are not reliable.
+function databaseUrlFromRuntime(): string | undefined {
+  const raw = typeof process !== "undefined" ? process.env.DATABASE_URL : undefined;
+  return raw && raw.trim() ? raw.trim() : undefined;
+}
+
+function isCloudflareRuntime(): boolean {
+  return typeof process !== "undefined" && process.env.QRDROP_CLOUDFLARE_RUNTIME === "true";
+}
 
 /**
- * Active backend: real **Neon** when `DATABASE_URL` is set (deployed / configured
- * sandbox), otherwise a local embedded **PGLite** (Postgres compiled to WASM) so
- * the app has a working database even with nothing configured — the live preview
- * included. Swap in Neon later by just setting `DATABASE_URL`; no code changes.
+ * Active backend: real Postgres when `DATABASE_URL` (or Cloudflare Hyperdrive)
+ * is configured, otherwise local embedded PGLite. Cloudflare must use durable
+ * Postgres because isolate memory is not persistent across requests/restarts.
  */
-export const dbSource: DbSource = databaseUrl ? "neon" : "pglite";
 
 /**
  * Minimal shared SQL surface, satisfied by both Neon and PGLite. Both the
@@ -27,14 +29,8 @@ export const dbSource: DbSource = databaseUrl ? "neon" : "pglite";
  *   const rows2 = await sql.query("select * from todos where id = $1", [id]);
  */
 export interface Sql {
-  <T = Record<string, unknown>>(
-    strings: TemplateStringsArray,
-    ...values: unknown[]
-  ): Promise<T[]>;
-  query<T = Record<string, unknown>>(
-    text: string,
-    params?: unknown[],
-  ): Promise<T[]>;
+  <T = Record<string, unknown>>(strings: TemplateStringsArray, ...values: unknown[]): Promise<T[]>;
+  query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T[]>;
 }
 
 /**
@@ -46,6 +42,7 @@ export interface Sql {
  */
 const globalRef = globalThis as typeof globalThis & {
   __pgSqlPromise__?: Promise<Sql>;
+  __pgSqlConnectionString__?: string;
   __pgliteInstance__?: Promise<import("@electric-sql/pglite").PGlite>;
   __pgliteMigrateChain__?: Promise<void>;
 };
@@ -85,7 +82,11 @@ function toSql(run: Run): Sql {
   return sql;
 }
 
-function createNeonSql(): Promise<Sql> {
+function createNeonSql(connectionString: string): Promise<Sql> {
+  if (globalRef.__pgSqlConnectionString__ !== connectionString) {
+    globalRef.__pgSqlConnectionString__ = connectionString;
+    globalRef.__pgSqlPromise__ = undefined;
+  }
   globalRef.__pgSqlPromise__ ??= (async () => {
     // Regular Postgres driver: node-postgres (`pg`) — works directly with Neon's
     // pooled endpoint. One pool per process; warm serverless instances reuse it.
@@ -93,7 +94,7 @@ function createNeonSql(): Promise<Sql> {
     types.setTypeParser(OID_INT8, Number);
     types.setTypeParser(OID_DATE, identity);
     types.setTypeParser(OID_INTERVAL, identity);
-    const pool = new Pool({ connectionString: databaseUrl });
+    const pool = new Pool({ connectionString });
     return toSql(async <T>(text: string, params: unknown[]) => {
       const res = await pool.query(text, params);
       return res.rows as T[];
@@ -103,6 +104,19 @@ function createNeonSql(): Promise<Sql> {
     throw err;
   });
   return globalRef.__pgSqlPromise__;
+}
+
+async function cloudflareHyperdriveUrl(): Promise<string | undefined> {
+  if (!isCloudflareRuntime()) return undefined;
+  // Cloudflare exposes service bindings through its Workers runtime module.
+  // This must run inside a request, not at module scope.
+  // @ts-expect-error `cloudflare:workers` is supplied by Cloudflare's runtime.
+  const { env } = await import("cloudflare:workers");
+  const binding = (env as { HYPERDRIVE?: { connectionString?: unknown } }).HYPERDRIVE;
+  const connectionString = binding?.connectionString;
+  return typeof connectionString === "string" && connectionString.trim()
+    ? connectionString.trim()
+    : undefined;
 }
 
 async function createPgliteSql(): Promise<Sql> {
@@ -142,9 +156,7 @@ async function createPgliteSql(): Promise<Sql> {
       import: "default",
       eager: true,
     }) as Record<string, string>;
-    const doneRows = await pg.query<{ name: string }>(
-      "select name from _migrations",
-    );
+    const doneRows = await pg.query<{ name: string }>("select name from _migrations");
     const done = doneRows.rows.map((r) => r.name);
     for (const { name, path } of pendingMigrations(Object.keys(migrations), done)) {
       // Apply + record atomically (parity with scripts/migrate.mjs) so a failed
@@ -176,12 +188,20 @@ async function createSql(): Promise<Sql> {
         "or a server route loader, never from client code.",
     );
   }
-  return dbSource === "neon" ? createNeonSql() : createPgliteSql();
+  const connectionString = databaseUrlFromRuntime() ?? (await cloudflareHyperdriveUrl());
+  if (connectionString) return createNeonSql(connectionString);
+  if (isCloudflareRuntime()) {
+    throw new Error(
+      "Cloudflare Pages requires a durable Postgres DATABASE_URL or HYPERDRIVE binding; PGLite memory is not persistent there.",
+    );
+  }
+  return createPgliteSql();
 }
 
 /**
- * Get the shared, **server-only** SQL client. Neon when `DATABASE_URL` is set,
- * otherwise the local PGLite fallback. Memoized — safe to call per request.
+ * Get the shared, **server-only** SQL client. Use `DATABASE_URL` or the
+ * Cloudflare `HYPERDRIVE` binding; otherwise use local PGLite. Memoized per
+ * isolate — safe to call from request handlers.
  *
  * Schema comes from `migrations/*.sql`, auto-applied before the first query on
  * both backends — define tables there, never inline in server functions.
@@ -195,12 +215,12 @@ export function getSql(): Promise<Sql> {
 }
 
 /**
- * The shared PGLite instance (preview only), with `migrations/*.sql` applied.
+ * The shared PGLite instance (local preview only), with `migrations/*.sql` applied.
  * Lets Better Auth persist to the SAME embedded DB as app data in preview (via a
  * Kysely dialect). Throws when `DATABASE_URL` is set (that path uses Neon).
  */
 export async function getPglite(): Promise<import("@electric-sql/pglite").PGlite> {
-  if (dbSource !== "pglite") {
+  if (databaseUrlFromRuntime() || isCloudflareRuntime()) {
     throw new Error("getPglite() is only available on the PGLite fallback (no DATABASE_URL)");
   }
   await getSql();
@@ -210,29 +230,15 @@ export async function getPglite(): Promise<import("@electric-sql/pglite").PGlite
 }
 
 /**
- * Finish DB bootstrap before the server handles traffic.
+ * Finish local PGLite bootstrap before the server handles traffic.
  *
  * - **PGLite** (preview / no `DATABASE_URL`): open the in-memory DB and apply
  *   `migrations/*.sql`. Idempotent — concurrent callers share one promise.
- * - **Neon**: no-op (pool is created lazily on first query).
+ * - **Postgres**: no-op (pool is created lazily on first query).
  *
- * Vite `configureServer` awaits this at dev startup; production imports of this
- * module kick it off immediately (see bottom of file).
+ * Vite `configureServer` awaits this at dev startup.
  */
 export function ensureDbReady(): Promise<void> {
-  if (dbSource !== "pglite") return Promise.resolve();
+  if (databaseUrlFromRuntime() || isCloudflareRuntime()) return Promise.resolve();
   return getSql().then(() => undefined);
-}
-
-// Server-only eager start: kick PGLite bootstrap as soon as this module loads in
-// Node. Client bundles never hit this path (`getSql` throws in the browser).
-const globalBoot = globalThis as typeof globalThis & {
-  __pgBootstrapPromise__?: Promise<void>;
-};
-if (typeof window === "undefined" && dbSource === "pglite") {
-  globalBoot.__pgBootstrapPromise__ ??= ensureDbReady().catch((err) => {
-    globalBoot.__pgBootstrapPromise__ = undefined;
-    console.error("[db] PGLite bootstrap failed:", err);
-    throw err;
-  });
 }

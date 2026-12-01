@@ -9,5 +9,8 @@ build/
 .env
 .env.*
 !.env.example
+.dev.vars*
+.wrangler/
+.output/
 *.log
 .DS_Store

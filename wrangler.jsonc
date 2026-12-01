@@ -1,0 +1,8 @@
+{
+  "name": "qrdrop",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat", "nodejs_compat_populate_process_env"],
+  "vars": {
+    "QRDROP_CLOUDFLARE_RUNTIME": "true",
+  },
+}
