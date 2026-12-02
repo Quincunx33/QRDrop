@@ -36,16 +36,14 @@ export function mountQrDrop(root = document.querySelector("#qrdrop-app")) {
   <main class="app-shell">
     <header class="topbar">
       <a class="brand" href="/" aria-label="QRDrop home"><span class="brand-mark">Q</span><span>QRDrop</span></a>
-      <div class="topbar-note"><span class="live-dot"></span><span id="engine-state">Starting worker engine…</span></div>
-      <span class="privacy-chip">LOCAL FIRST · V2</span>
+      <div class="topbar-note"><span class="live-dot"></span><span id="engine-state">Starting engine…</span></div>
+      <span class="privacy-chip">LOCAL · OFFLINE</span>
     </header>
 
     <section class="hero">
       <div class="hero-copy">
-        <p class="eyebrow">MOVE FILES, NOT ACCOUNTS</p>
         <h1>Your file.<br><em>In a few scans.</em></h1>
-        <p class="hero-text">Turn any file into a recoverable sequence of QR codes, export as ZIP64, and rebuild offline in another browser. Streaming workers & OPFS support transfers over 500 MiB.</p>
-        <div class="hero-facts"><span>01 <b>No sign-up</b></span><span>02 <b>Works offline</b></span><span>03 <b>500+ MiB local</b></span></div>
+        <p class="hero-text">Offline QR transfer &amp; lossless image steganography.</p>
       </div>
       <div class="hero-stamp" aria-hidden="true"><div class="stamp-grid"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><span>LOCAL<br>FIRST</span></div>
     </section>
@@ -53,13 +51,13 @@ export function mountQrDrop(root = document.querySelector("#qrdrop-app")) {
     <section class="shared-view-panel" id="shared-view-panel" hidden aria-label="Temporary shared QR bundle">
       <div class="shared-head">
         <div>
-          <p class="eyebrow">TEMPORARY ONLINE SHARE (1-HOUR EXPIRY)</p>
+          <p class="eyebrow">1-HOUR SHARE</p>
           <h2 id="shared-title">Loading share…</h2>
           <p class="result-meta" id="shared-meta"></p>
         </div>
         <div class="output-actions">
-          <a class="secondary-button" id="shared-download-bundle" href="#" download>Download ZIP bundle <span>↓</span></a>
-          <button class="ghost-button" id="shared-import-rebuild" type="button">Import into Rebuild</button>
+          <a class="secondary-button" id="shared-download-bundle" href="#" download>Download ZIP <span>↓</span></a>
+          <button class="ghost-button" id="shared-import-rebuild" type="button">Rebuild</button>
         </div>
       </div>
       <p class="status-line" id="shared-status" role="status" aria-live="polite"></p>
@@ -68,10 +66,10 @@ export function mountQrDrop(root = document.querySelector("#qrdrop-app")) {
 
     <section class="workbench" aria-label="QRDrop file tools">
       <div class="workbench-head">
-        <div><p class="eyebrow">QRDROP WORKSPACE</p><h2>What would you like to do?</h2></div>
+        <div><h2>Tools</h2></div>
         <div class="tabs" role="tablist" aria-label="File action">
-          <button class="tab is-active" id="tab-create" type="button" role="tab" aria-selected="true" aria-controls="panel-create" data-tab="create"><span>01</span> Create codes</button>
-          <button class="tab" id="tab-receive" type="button" role="tab" aria-selected="false" aria-controls="panel-receive" data-tab="receive"><span>02</span> Rebuild a file</button>
+          <button class="tab is-active" id="tab-create" type="button" role="tab" aria-selected="true" aria-controls="panel-create" data-tab="create"><span>01</span> Create QR</button>
+          <button class="tab" id="tab-receive" type="button" role="tab" aria-selected="false" aria-controls="panel-receive" data-tab="receive"><span>02</span> Rebuild</button>
           <button class="tab" id="tab-stego" type="button" role="tab" aria-selected="false" aria-controls="panel-stego" data-tab="stego"><span>03</span> Hide in image</button>
         </div>
       </div>
@@ -79,34 +77,34 @@ export function mountQrDrop(root = document.querySelector("#qrdrop-app")) {
       <section class="tool-panel" id="panel-create" role="tabpanel" aria-labelledby="tab-create">
         <div class="create-grid">
           <div class="form-column">
-            <label class="field-label" for="source-file">Choose a file</label>
+            <label class="field-label" for="source-file">File</label>
             <input id="source-file" class="visually-hidden" type="file">
             <button class="dropzone" id="dropzone" type="button" aria-describedby="file-help">
               <span class="upload-symbol" aria-hidden="true">↑</span>
-              <span class="drop-title" id="file-name">Drop a file here or browse</span>
-              <span class="drop-help" id="file-help">Processed locally in Web Workers + OPFS. Supports 500+ MiB offline.</span>
+              <span class="drop-title" id="file-name">Drop file or browse</span>
+              <span class="drop-help" id="file-help">500+ MiB · offline</span>
             </button>
 
             <div class="settings-row">
-              <div class="field-group"><label class="field-label" for="mode">QR format</label><select id="mode"><option value="multi" selected>QR sequence (V2 streaming)</option><option value="single">Single QR (tiny files)</option></select></div>
-              <div class="field-group"><label class="field-label" for="ecc">Scan tolerance</label><select id="ecc"><option value="M" selected>Balanced (M)</option><option value="L">Compact (L · fewest QRs)</option><option value="Q">Resilient (Q)</option><option value="H">Max resilience (H)</option></select></div>
+              <div class="field-group"><label class="field-label" for="mode">Mode</label><select id="mode"><option value="multi" selected>Multi-QR (V2)</option><option value="single">Single QR</option></select></div>
+              <div class="field-group"><label class="field-label" for="ecc">Correction</label><select id="ecc"><option value="M" selected>Balanced (M)</option><option value="L">Compact (L)</option><option value="Q">Resilient (Q)</option><option value="H">High (H)</option></select></div>
             </div>
 
             <div class="settings-row">
-              <div class="field-group"><label class="field-label" for="version-select">QR density</label><select id="version-select"><option value="0" selected>Auto (scales to v40)</option><option value="40">Version 40 (Max density)</option><option value="25">Version 25 (Medium)</option><option value="15">Version 15 (Compact)</option></select></div>
-              <div class="field-group"><label class="field-label" for="export-format">ZIP64 image format</label><select id="export-format"><option value="svg" selected>SVG (vector + deflate)</option><option value="png">PNG (1-bit compact)</option></select></div>
+              <div class="field-group"><label class="field-label" for="version-select">Density</label><select id="version-select"><option value="0" selected>Auto</option><option value="40">v40 (Max)</option><option value="25">v25</option><option value="15">v15</option></select></div>
+              <div class="field-group"><label class="field-label" for="export-format">ZIP format</label><select id="export-format"><option value="svg" selected>SVG</option><option value="png">PNG</option></select></div>
             </div>
 
-            <div class="parity-box"><div class="parity-head"><label class="field-label" for="parity">Recovery codes</label><output id="parity-value">10%</output></div><input id="parity" type="range" min="0" max="50" value="10"><p>Reed-Solomon parity allows recovery when shards are missed or out of order.</p></div>
+            <div class="parity-box"><div class="parity-head"><label class="field-label" for="parity">Recovery parity</label><output id="parity-value">10%</output></div><input id="parity" type="range" min="0" max="50" value="10"></div>
 
-            <details class="protect-details"><summary><span>＋</span> Add a passphrase (Argon2id + XChaCha20-Poly1305)</summary><div class="password-wrap"><label class="field-label" for="create-password">Encrypt this file</label><input id="create-password" type="password" autocomplete="new-password" placeholder="Optional passphrase"><p>Derives key with Argon2id + unique salt &amp; per-chunk authenticated nonces.</p></div></details>
+            <details class="protect-details"><summary><span>＋</span> Add passphrase</summary><div class="password-wrap"><label class="field-label" for="create-password">Passphrase</label><input id="create-password" type="password" autocomplete="new-password" placeholder="Optional passphrase"></div></details>
 
             <div class="estimate-box" id="create-estimate" hidden>
               <div class="estimate-grid">
-                <span>Original: <b id="est-size">—</b></span>
-                <span>Est. QRs: <b id="est-qrs">—</b></span>
+                <span>Size: <b id="est-size">—</b></span>
+                <span>QRs: <b id="est-qrs">—</b></span>
                 <span>Layout: <b id="est-layout">—</b></span>
-                <span>Local temp need: <b id="est-storage">—</b></span>
+                <span>Temp storage: <b id="est-storage">—</b></span>
               </div>
               <div class="warn-banner" id="create-warning" hidden></div>
             </div>
@@ -123,12 +121,12 @@ export function mountQrDrop(root = document.querySelector("#qrdrop-app")) {
               <div class="progress-sub" id="create-progress-sub"></div>
             </div>
 
-            <p class="status-line" id="create-status" role="status" aria-live="polite">Choose a file to begin.</p>
+            <p class="status-line" id="create-status" role="status" aria-live="polite">Choose a file.</p>
           </div>
 
           <div class="preview-column" id="preview-column">
-            <div class="preview-head"><div><p class="eyebrow">LIVE PREVIEW</p><h3>Your codes appear here</h3></div><span class="preview-number" id="preview-count">— / —</span></div>
-            <div class="qr-stage" id="qr-stage"><div class="empty-mark" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div><p>Select a file, then prepare your sequence.</p><canvas id="qr-canvas" hidden aria-label="QR code preview"></canvas></div>
+            <div class="preview-head"><div><h3>Preview</h3></div><span class="preview-number" id="preview-count">— / —</span></div>
+            <div class="qr-stage" id="qr-stage"><div class="empty-mark" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div><p>Select a file to preview.</p><canvas id="qr-canvas" hidden aria-label="QR code preview"></canvas></div>
             <div class="preview-controls" id="preview-controls" hidden>
               <button class="icon-button" id="prev-code" type="button" aria-label="Previous QR code">←</button>
               <span id="code-label">Code 1</span>
@@ -137,11 +135,11 @@ export function mountQrDrop(root = document.querySelector("#qrdrop-app")) {
             </div>
             <div class="output-actions" id="output-actions" hidden>
               <button class="secondary-button" id="download-zip" type="button">Export ZIP64 <span>↓</span></button>
-              <button class="ghost-button" id="share-online" type="button">Share online (1h link)</button>
-              <button class="text-button" id="download-single" type="button">Download this code</button>
+              <button class="ghost-button" id="share-online" type="button">Share 1h link</button>
+              <button class="text-button" id="download-single" type="button">Download code</button>
             </div>
             <div class="share-box" id="share-result-box" hidden>
-              <div>Temporary 1-hour online share link (QR assets expire automatically):</div>
+              <div>1-hour share link:</div>
               <div class="share-link-row">
                 <input id="share-link-input" type="text" readonly aria-label="Share URL">
                 <button class="ghost-button" id="copy-share-link" type="button">Copy</button>
@@ -157,12 +155,11 @@ export function mountQrDrop(root = document.querySelector("#qrdrop-app")) {
       <section class="tool-panel" id="panel-receive" role="tabpanel" aria-labelledby="tab-receive" hidden>
         <div class="receive-grid">
           <div>
-            <p class="eyebrow">PUT THE PIECES BACK TOGETHER</p>
-            <h3>Import ZIP64 archive or QR images</h3>
-            <p class="receive-intro">Select a QRDrop ZIP / ZIP64 archive or individual QR images (SVG, PNG, JPG, WebP) in any order. Both V1 and V2 codes are supported.</p>
+            <h3>Import ZIP64 or QR images</h3>
+            <p class="receive-intro">Select a ZIP64 archive or QR images in any order.</p>
             <input class="visually-hidden" id="qr-images" type="file" accept=".zip,application/zip,image/*" multiple>
             <div class="picker-row">
-              <button class="secondary-button" id="pick-images" type="button">Choose ZIP or QR images <span>＋</span></button>
+              <button class="secondary-button" id="pick-images" type="button">Choose ZIP or images <span>＋</span></button>
               <button class="ghost-button" id="receive-pause" type="button" hidden>Pause</button>
               <button class="ghost-button is-danger" id="receive-cancel" type="button" hidden>Cancel</button>
             </div>
@@ -175,25 +172,24 @@ export function mountQrDrop(root = document.querySelector("#qrdrop-app")) {
 
             <div class="coverage-box" id="receive-coverage" hidden></div>
 
-            <p class="status-line" id="receive-status" role="status" aria-live="polite">No archive or images selected yet.</p>
+            <p class="status-line" id="receive-status" role="status" aria-live="polite">No files selected.</p>
 
             <div class="receive-password">
-              <label class="field-label" for="receive-password">Passphrase, if encrypted</label>
-              <input id="receive-password" type="password" autocomplete="current-password" placeholder="Leave blank if not encrypted">
+              <label class="field-label" for="receive-password">Passphrase (if encrypted)</label>
+              <input id="receive-password" type="password" autocomplete="current-password" placeholder="Optional passphrase">
             </div>
             <div class="action-row">
-              <button class="primary-button" id="rebuild-button" type="button" disabled><span>Rebuild &amp; verify file</span><span aria-hidden="true">↗</span></button>
+              <button class="primary-button" id="rebuild-button" type="button" disabled><span>Rebuild file</span><span aria-hidden="true">↗</span></button>
             </div>
           </div>
           <aside class="receive-aside">
             <div class="aside-icon">↗</div>
-            <p class="eyebrow">HOW IT WORKS</p>
+            <p class="eyebrow">STEPS</p>
             <ol>
-              <li><span>1</span>Drop a QRDrop ZIP64 archive or any set of QR images.</li>
-              <li><span>2</span>Progress persists in IndexedDB so scans can resume after a reload.</li>
-              <li><span>3</span>Reed-Solomon repairs missing shards; BLAKE3 verifies every reconstructed byte.</li>
+              <li><span>1</span>Drop ZIP64 or QR images.</li>
+              <li><span>2</span>Progress saves locally.</li>
+              <li><span>3</span>Repairs missing shards &amp; verifies hash.</li>
             </ol>
-            <p class="small-note">Offline transfers stay 100% local. SVG images are rasterized without script execution.</p>
           </aside>
         </div>
       </section>
@@ -201,58 +197,57 @@ export function mountQrDrop(root = document.querySelector("#qrdrop-app")) {
       <section class="tool-panel" id="panel-stego" role="tabpanel" aria-labelledby="tab-stego" hidden>
         <div class="create-grid">
           <div class="form-column">
-            <label class="field-label" for="stego-cover-file">1. Cover image (PNG, JPG, WebP)</label>
+            <label class="field-label" for="stego-cover-file">1. Cover image</label>
             <input id="stego-cover-file" class="visually-hidden" type="file" accept="image/png,image/jpeg,image/webp,image/bmp,image/*">
             <button class="dropzone" id="stego-cover-drop" type="button">
               <span class="upload-symbol" aria-hidden="true">▣</span>
-              <span class="drop-title" id="stego-cover-name">Drop cover image or browse</span>
-              <span class="drop-help" id="stego-cover-help">Your secret file will be hidden inside its RGB pixels (saved as lossless PNG).</span>
+              <span class="drop-title" id="stego-cover-name">Drop image or browse</span>
+              <span class="drop-help" id="stego-cover-help">PNG, JPG, WebP · saved as PNG</span>
             </button>
             <div class="stego-cover-row">
-              <button class="text-button" id="stego-gen-cover" type="button">Generate sample 1280×800 cover PNG</button>
+              <button class="text-button" id="stego-gen-cover" type="button">Use sample cover</button>
             </div>
 
             <div class="stego-secret-block">
-              <label class="field-label" for="stego-secret-file">2. Secret file to hide</label>
+              <label class="field-label" for="stego-secret-file">2. Secret file</label>
               <input id="stego-secret-file" class="visually-hidden" type="file">
               <div class="picker-row stego-picker-row">
-                <button class="ghost-button" id="stego-secret-pick" type="button">Choose secret file…</button>
-                <span class="progress-sub stego-secret-meta" id="stego-secret-meta">No file chosen</span>
+                <button class="ghost-button" id="stego-secret-pick" type="button">Choose file…</button>
+                <span class="progress-sub stego-secret-meta" id="stego-secret-meta">None</span>
               </div>
             </div>
 
             <div class="settings-row">
               <div class="field-group">
-                <label class="field-label" for="stego-bpc">Pixel bit density</label>
+                <label class="field-label" for="stego-bpc">Bit density</label>
                 <select id="stego-bpc">
-                  <option value="0" selected>Auto (1→2 bit/ch)</option>
-                  <option value="1">Stealth (1 bit/channel)</option>
-                  <option value="2">High capacity (2 bits/ch)</option>
+                  <option value="0" selected>Auto (1→2 bpc)</option>
+                  <option value="1">Stealth (1 bpc)</option>
+                  <option value="2">Max (2 bpc)</option>
                 </select>
               </div>
               <div class="field-group">
-                <label class="field-label" for="stego-compress">Zstd compression</label>
+                <label class="field-label" for="stego-compress">Compression</label>
                 <select id="stego-compress">
-                  <option value="auto" selected>Auto (shrink if smaller)</option>
-                  <option value="off">Off (raw bytes)</option>
+                  <option value="auto" selected>Auto (Zstd)</option>
+                  <option value="off">Off</option>
                 </select>
               </div>
             </div>
 
             <div class="field-group">
-              <label class="field-label" for="stego-cover-fit">Cover scaling &amp; multi-PNG packing</label>
+              <label class="field-label" for="stego-cover-fit">Sizing</label>
               <select id="stego-cover-fit">
-                <option value="auto" selected>Auto-fit (scale small/huge cover cleanly; multi-PNG ZIP64 if larger)</option>
-                <option value="exact">Keep exact cover dimensions (split into N PNGs if needed)</option>
+                <option value="auto" selected>Auto-fit &amp; multi-PNG ZIP64</option>
+                <option value="exact">Exact cover dimensions</option>
               </select>
             </div>
 
             <details class="protect-details">
-              <summary><span>＋</span> Lock hidden payload (Argon2id + XChaCha20-Poly1305)</summary>
+              <summary><span>＋</span> Lock with passphrase</summary>
               <div class="password-wrap">
                 <label class="field-label" for="stego-embed-password">Passphrase</label>
                 <input id="stego-embed-password" type="password" autocomplete="new-password" placeholder="Optional passphrase">
-                <p>Encrypts &amp; authenticates hidden file + filename inside Rust WASM.</p>
               </div>
             </details>
 
@@ -260,15 +255,15 @@ export function mountQrDrop(root = document.querySelector("#qrdrop-app")) {
               <div class="estimate-grid">
                 <span>Cover: <b id="stego-est-dims">—</b></span>
                 <span>Secret: <b id="stego-est-secret">—</b></span>
-                <span>1 bit/ch max: <b id="stego-est-cap1">—</b></span>
-                <span>2 bits/ch max: <b id="stego-est-cap2">—</b></span>
-                <span>Output plan: <b id="stego-est-plan">—</b></span>
+                <span>1 bpc max: <b id="stego-est-cap1">—</b></span>
+                <span>2 bpc max: <b id="stego-est-cap2">—</b></span>
+                <span>Output: <b id="stego-est-plan">—</b></span>
               </div>
               <div class="warn-banner" id="stego-warning" hidden></div>
             </div>
 
             <div class="action-row">
-              <button class="primary-button" id="stego-embed-button" type="button" disabled><span>Hide file in image (PNG)</span><span aria-hidden="true">↗</span></button>
+              <button class="primary-button" id="stego-embed-button" type="button" disabled><span>Hide in image</span><span aria-hidden="true">↗</span></button>
               <button class="ghost-button" id="stego-pause" type="button" hidden>Pause</button>
               <button class="ghost-button is-danger" id="stego-cancel" type="button" hidden>Cancel</button>
             </div>
@@ -279,33 +274,33 @@ export function mountQrDrop(root = document.querySelector("#qrdrop-app")) {
               <div class="progress-sub" id="stego-progress-sub"></div>
             </div>
 
-            <p class="status-line" id="stego-embed-status" role="status" aria-live="polite">Choose a cover image and secret file to embed locally in Rust WASM.</p>
+            <p class="status-line" id="stego-embed-status" role="status" aria-live="polite">Pick a cover image and secret file.</p>
           </div>
 
           <div class="preview-column">
             <div class="preview-head">
-              <div><p class="eyebrow">PREVIEW &amp; EXTRACT</p><h3>Reveal hidden file from PNG or ZIP64</h3></div>
+              <div><h3>Reveal file</h3></div>
               <span class="preview-number" id="stego-preview-badge">—</span>
             </div>
 
             <div class="stego-stage" id="stego-stage-box">
               <div class="empty-mark" id="stego-empty-mark" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
-              <p id="stego-stage-hint">Cover or stego PNG preview appears here.</p>
+              <p id="stego-stage-hint">Preview</p>
               <img id="stego-preview-img" hidden alt="Steganography image preview">
             </div>
 
             <div class="output-actions" id="stego-output-actions" hidden>
-              <button class="secondary-button" id="stego-download-png" type="button">Download stego PNG <span>↓</span></button>
+              <button class="secondary-button" id="stego-download-png" type="button">Download PNG <span>↓</span></button>
               <button class="ghost-button" id="stego-test-extract" type="button">Load into Reveal</button>
             </div>
             <div class="result-meta" id="stego-result-meta" hidden></div>
 
             <div class="stego-extract-box">
-              <label class="field-label" for="stego-extract-file">Extract hidden file from a stego PNG, PNG parts, or ZIP64 pack</label>
+              <label class="field-label" for="stego-extract-file">Stego PNG or ZIP64 pack</label>
               <input id="stego-extract-file" class="visually-hidden" type="file" accept=".zip,application/zip,image/png,image/*" multiple>
               <div class="picker-row stego-picker-row">
-                <button class="secondary-button" id="stego-extract-pick" type="button">Choose PNG or ZIP64 pack <span>＋</span></button>
-                <span class="progress-sub" id="stego-extract-file-name">Single PNG, multi-PNG parts, or ZIP64</span>
+                <button class="secondary-button" id="stego-extract-pick" type="button">Choose PNG / ZIP64 <span>＋</span></button>
+                <span class="progress-sub" id="stego-extract-file-name">PNG, parts, or ZIP64</span>
               </div>
               <div class="progress-card" id="stego-extract-progress" hidden>
                 <div class="progress-top"><span id="stego-extract-stage">Inspecting…</span><span id="stego-extract-pct">0%</span></div>
@@ -314,13 +309,13 @@ export function mountQrDrop(root = document.querySelector("#qrdrop-app")) {
               </div>
               <div class="coverage-box" id="stego-detected-box" hidden></div>
               <div class="receive-password stego-extract-pass">
-                <label class="field-label" for="stego-extract-password">Passphrase, if encrypted</label>
-                <input id="stego-extract-password" type="password" autocomplete="current-password" placeholder="Leave blank if unencrypted">
+                <label class="field-label" for="stego-extract-password">Passphrase (if encrypted)</label>
+                <input id="stego-extract-password" type="password" autocomplete="current-password" placeholder="Optional passphrase">
               </div>
               <div class="action-row">
-                <button class="primary-button" id="stego-extract-button" type="button" disabled><span>Extract &amp; verify file</span><span aria-hidden="true">↗</span></button>
+                <button class="primary-button" id="stego-extract-button" type="button" disabled><span>Extract file</span><span aria-hidden="true">↗</span></button>
               </div>
-              <p class="status-line" id="stego-extract-status" role="status" aria-live="polite">Select a stego PNG image or ZIP64 pack to inspect for hidden files.</p>
+              <p class="status-line" id="stego-extract-status" role="status" aria-live="polite">Select a stego PNG or ZIP64.</p>
             </div>
           </div>
         </div>
@@ -330,17 +325,16 @@ export function mountQrDrop(root = document.querySelector("#qrdrop-app")) {
     <section class="history-panel" id="history-panel" aria-label="Saved local transfers">
       <div class="history-head">
         <div>
-          <p class="eyebrow">LOCAL RESUME &amp; HISTORY</p>
-          <h3>Browser storage (<span id="storage-quota-note">checking…</span>)</h3>
+          <h3>Saved transfers (<span id="storage-quota-note">checking…</span>)</h3>
         </div>
-        <button class="ghost-button is-danger" id="clear-history" type="button">Clear local storage</button>
+        <button class="ghost-button is-danger" id="clear-history" type="button">Clear storage</button>
       </div>
       <div class="history-list" id="history-list">
-        <p class="small-note">No saved offline transfers yet.</p>
+        <p class="small-note">None yet.</p>
       </div>
     </section>
 
-    <footer class="page-footer"><span>QRDrop <span id="year"></span></span><span>Offline QR creation &amp; ZIP64 rebuild run 100% locally. Only explicit “Share online” uses temporary 1h storage.</span><a href="/" aria-label="Back to top">BACK TO TOP ↑</a></footer>
+    <footer class="page-footer"><span>QRDrop <span id="year"></span></span><span>100% local offline tools.</span><a href="/" aria-label="Back to top">TOP ↑</a></footer>
   </main>
 `;
 
@@ -1315,18 +1309,16 @@ function updateStegoFitUI() {
       : "1 lossless PNG (QST1)";
 
   if (btnLabel) {
-    btnLabel.textContent = plan.mode === "pack" ? "Hide in multi-PNG ZIP64 pack" : "Hide file in image (PNG)";
+    btnLabel.textContent = plan.mode === "pack" ? "Hide in ZIP64 pack" : "Hide in image";
   }
 
   const warnings = [];
   if (stegoCoverInfo.hasTransparency) {
-    warnings.push("Transparent cover pixels detected: alpha will be flattened to opaque RGB24 PNG so browser PNG writers never destroy LSBs.");
+    warnings.push("Alpha flattened to RGB24 PNG.");
   }
   const origPx = (stegoCoverInfo.origWidth || stegoCoverInfo.width) * (stegoCoverInfo.origHeight || stegoCoverInfo.height);
   if (origPx > 16_000_000) {
-    warnings.push(
-      `Ultra-high-res cover (${(origPx / 1_000_000).toFixed(1)} MP) auto-scaled to ${targetDims} cleanly so memory stays bounded.`,
-    );
+    warnings.push(`Downscaled to ${targetDims} for safe RAM.`);
   }
   if (stegoSecretFile) {
     if (stegoSecretFile.size === 0) {
@@ -1354,13 +1346,13 @@ async function loadStegoCover(file) {
   $("#stego-progress").hidden = true;
 
   if (!file) {
-    $("#stego-cover-name").textContent = "Drop cover image or browse";
+    $("#stego-cover-name").textContent = "Drop image or browse";
     setStegoPreview(null);
     updateStegoFitUI();
     return;
   }
   $("#stego-cover-name").textContent = `${file.name} (${formatSize(file.size)})`;
-  setStatus($("#stego-embed-status"), "Measuring lossless RGB capacity in Rust WASM…");
+  setStatus($("#stego-embed-status"), "Reading cover…");
   setStegoPreview(file, "COVER");
 
   try {
@@ -1380,14 +1372,9 @@ async function loadStegoCover(file) {
     stegoCoverInfo = res;
     updateStegoFitUI();
     const plan = getCurrentStegoPlan();
-    const origLabel = `${res.origWidth}×${res.origHeight}`;
-    const note =
-      res.origWidth !== res.width || res.origHeight !== res.height
-        ? `Cover ${origLabel} prepared as ${res.width}×${res.height}`
-        : `Cover ${origLabel}`;
     setStatus(
       $("#stego-embed-status"),
-      `${note} — fits up to ${formatSize(plan.maxSingleCap2)} in 1 PNG, or any size via multi-PNG ZIP64 pack.`,
+      `Ready (${res.origWidth}×${res.origHeight} · up to ${formatSize(plan.maxSingleCap2)}/PNG).`,
       "is-good",
     );
   } catch (err) {
