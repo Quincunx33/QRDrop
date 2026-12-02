@@ -1,6 +1,6 @@
 # QRDrop
 
-Offline-first file-to-QR transfer engine (Rust/WASM + Web Workers + OPFS/IndexedDB + ZIP64) with an optional 1-hour temporary online share API backed by Postgres.
+Offline-first file-to-QR transfer engine (Rust/WASM + Web Workers + OPFS/IndexedDB + ZIP64). No accounts, server database, or upload API.
 
 ## Architecture Overview
 
@@ -23,12 +23,9 @@ Offline transfer preparation, QR rendering, ZIP64 archiving, QR scanning/decodin
   - Deterministic script-free SVG rasterization (`safeSvgToGray`) inside Web Workers.
   - Batched IndexedDB persistence + resume across browser reloads.
 
-### 2. Optional Temporary 1-Hour Online Shares (`POST /api/shares*`)
-Separate from offline transfers, users may explicitly upload a small QR set (`<= 128 MB`, `<= 2,000` QR assets, `<= 8 MB` per HTTP chunk) for temporary 1-hour sharing at `/s/<token>`:
+### 2. Local Persistence
 
-- Postgres persistence (`shares`, `qr_assets`, `share_access_logs`, `share_rate_limits`) via `pg` (Neon/Cloudflare Hyperdrive) or local embedded PGLite in dev.
-- Single-shot (`POST /api/shares`) and chunked uploads (`POST /api/shares/init`, `POST /api/shares/:token/chunks`, `POST /api/shares/:token/finalize`).
-- Streaming request body size caps, magic-byte & active-SVG XSS validation, transactional inserts/sweeps, durable DB-backed rate limits, and streaming ZIP bundle downloads (`GET /api/shares/:token/bundle`).
+Transfer history, received QR shards, and temporary large-file streams are stored locally with IndexedDB and OPFS. Browser storage is device- and origin-local; clearing site data removes it. Sharing between devices is performed by exporting QR images or ZIP64 files and transferring them out-of-band.
 
 ## Commands
 
@@ -39,7 +36,7 @@ npm install
 # Run development server (port 3000)
 npm run dev
 
-# Run QRDrop ZIP64 + Share API unit/integration tests
+# Run QRDrop ZIP64 unit tests
 npm run test:qrdrop
 
 # Run full Rust/WASM unit test suite
@@ -61,7 +58,7 @@ npm run preflight:pages
 npm run test:e2e
 ```
 
-See [CLOUDFLARE_PAGES.md](./CLOUDFLARE_PAGES.md) for Cloudflare Pages, Hyperdrive, and Postgres migration configuration.
+See [CLOUDFLARE_PAGES.md](./CLOUDFLARE_PAGES.md) for Cloudflare Pages static deployment configuration.
 
 
 ## Cloudflare Pages deployment
