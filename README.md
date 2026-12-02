@@ -62,3 +62,15 @@ npm run test:e2e
 ```
 
 See [CLOUDFLARE_PAGES.md](./CLOUDFLARE_PAGES.md) for Cloudflare Pages, Hyperdrive, and Postgres migration configuration.
+
+
+## Cloudflare Pages deployment
+
+The `qrdrop` Pages project builds the `main` branch with:
+
+```sh
+npm ci
+npm run build:pages
+``
+
+The Pages output directory is `dist`. The offline QR and image-steganography tools run in the browser and do not require a database. The optional one-hour online share API requires a durable Postgres connection: configure a Cloudflare Hyperdrive binding named `HYPERDRIVE` (or a `DATABASE_URL` secret) before enabling that feature in production. Do not rely on in-memory PGLite for Cloudflare deployments.
