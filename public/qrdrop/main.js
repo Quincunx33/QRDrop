@@ -669,7 +669,6 @@ createButton.addEventListener("click", async () => {
   $("#create-bar").style.width = "0%";
   $("#create-pct").textContent = "0%";
   $("#create-progress-sub").textContent = "Hashing (BLAKE3), compressing (Zstd), and encrypting to OPFS…";
-  $("#share-result-box").hidden = true;
   setCreateBusy(true, "Stage 1: Streaming prepare");
   setStatus(createStatus, "Streaming file slices through worker into local OPFS storage…");
 
