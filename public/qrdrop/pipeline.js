@@ -822,3 +822,738 @@ export async function rebuildTransferStream(pool, meta, password, opts = {}) {
     { workerIndex: 0, signal: opts.signal, onProgress: opts.onProgress },
   );
 }
+
+// ── Streaming Image Steganography (QST1 Single PNG & QST2 Multi-PNG ZIP64) ──
+
+const stegoEnc = new TextEncoder();
+
+function stegoRandomBytes(len) {
+  const out = new Uint8Array(len);
+  crypto.getRandomValues(out);
+  return out;
+}
+
+function bytesToHex(bytes) {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function hexToBytes(hex) {
+  const clean = String(hex || "").trim();
+  if (!clean || clean.length % 2 !== 0) return new Uint8Array(0);
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+/**
+ * Computes deterministic single-PNG (QST1) vs multi-PNG ZIP64 (QST2) plan.
+ */
+export function computeStegoPlan(coverInfo, secretFile, opts = {}) {
+  if (!coverInfo) return null;
+  const coverFit = opts.coverFit === "exact" ? "exact" : "auto";
+  const bpc = Number(opts.bpc || 0); // 0 = auto, 1, 2
+  const compress = opts.compress || "auto";
+  const encrypted = Boolean(opts.password);
+  const secretName = secretFile?.name || "secret.bin";
+  const secretSize = secretFile?.size || 0;
+  const nameBytesLen = Math.min(255, stegoEnc.encode(secretName).length);
+  const delta = nameBytesLen + (encrypted ? 16 : 0);
+
+  const baseCap1 = Math.max(0, (coverInfo.zeroOverheadCap1 ?? coverInfo.cap1 ?? 0) - delta);
+  const baseCap2 = Math.max(0, (coverInfo.zeroOverheadCap2 ?? coverInfo.cap2 ?? 0) - delta);
+  const maxSingleCap1 = Math.max(0, (coverInfo.singleMaxZeroCap1 ?? baseCap1) - delta);
+  const maxSingleCap2 = Math.max(0, (coverInfo.singleMaxZeroCap2 ?? baseCap2) - delta);
+
+  const partBaseCap1 = Math.max(0, (coverInfo.baseZeroPartCap1 ?? 0) - delta);
+  const partBaseCap2 = Math.max(0, (coverInfo.baseZeroPartCap2 ?? 0) - delta);
+  const partMultiCap1 = Math.max(0, (coverInfo.multiZeroPartCap1 ?? partBaseCap1) - delta);
+  const partMultiCap2 = Math.max(0, (coverInfo.multiZeroPartCap2 ?? partBaseCap2) - delta);
+
+  const baseSingleLimit = bpc === 1 ? baseCap1 : baseCap2;
+  const autoSingleLimit = coverFit === "exact" ? baseSingleLimit : bpc === 1 ? maxSingleCap1 : maxSingleCap2;
+
+  if (!secretFile || secretSize === 0 || secretSize <= autoSingleLimit) {
+    let targetWidth = coverInfo.width;
+    let targetHeight = coverInfo.height;
+    let scaledUp = false;
+
+    if (secretSize > baseSingleLimit && coverFit === "auto") {
+      // Scale cover proportionally just enough to fit the file in 1 single PNG (up to 16 MP)
+      const effectiveBpc = bpc === 1 ? 1 : 2;
+      const needEnvBytes = 102 + nameBytesLen + (encrypted ? 16 : 0) + secretSize + 32;
+      const reqPixels = Math.ceil((needEnvBytes * 8) / (3 * effectiveBpc)) + 43 + 16;
+      const origArea = Math.max(1, (coverInfo.origWidth || coverInfo.width) * (coverInfo.origHeight || coverInfo.height));
+      const scale = Math.sqrt(reqPixels / origArea);
+      targetWidth = Math.min(
+        coverInfo.maxSingleWidth || coverInfo.width,
+        Math.max(coverInfo.width, Math.ceil((coverInfo.origWidth || coverInfo.width) * scale)),
+      );
+      targetHeight = Math.min(
+        coverInfo.maxSingleHeight || coverInfo.height,
+        Math.max(coverInfo.height, Math.ceil((coverInfo.origHeight || coverInfo.height) * scale)),
+      );
+      // Verify rounding margin cleanly reaches capacity
+      while (
+        Math.floor(((targetWidth * targetHeight - 43) * 3 * effectiveBpc) / 8) < needEnvBytes &&
+        (targetWidth < (coverInfo.maxSingleWidth || targetWidth) ||
+          targetHeight < (coverInfo.maxSingleHeight || targetHeight))
+      ) {
+        if (targetWidth < (coverInfo.maxSingleWidth || targetWidth)) targetWidth += 16;
+        if (targetHeight < (coverInfo.maxSingleHeight || targetHeight)) targetHeight += 16;
+        targetWidth = Math.min(targetWidth, coverInfo.maxSingleWidth || targetWidth);
+        targetHeight = Math.min(targetHeight, coverInfo.maxSingleHeight || targetHeight);
+      }
+      scaledUp = targetWidth !== coverInfo.origWidth || targetHeight !== coverInfo.origHeight;
+    }
+
+    const chosenBpc = bpc === 1 ? 1 : bpc === 2 ? 2 : 0;
+    return {
+      mode: "single",
+      format: "QST1",
+      coverFit,
+      compress,
+      bpc,
+      chosenBpc,
+      targetWidth,
+      targetHeight,
+      scaled: scaledUp || targetWidth !== coverInfo.origWidth || targetHeight !== coverInfo.origHeight,
+      baseCap1,
+      baseCap2,
+      maxSingleCap1,
+      maxSingleCap2,
+      totalParts: 1,
+      partPlainBudget: secretSize,
+      blockedReason: "",
+    };
+  }
+
+  // Multi-part QST2 pack (streaming lossless PNGs in ZIP64)
+  const targetWidth = coverFit === "auto" ? coverInfo.multiWidth || coverInfo.width : coverInfo.width;
+  const targetHeight = coverFit === "auto" ? coverInfo.multiHeight || coverInfo.height : coverInfo.height;
+  const chosenBpc = bpc === 1 ? 1 : 2;
+  const rawPartCap =
+    coverFit === "auto"
+      ? chosenBpc === 1
+        ? partMultiCap1
+        : partMultiCap2
+      : chosenBpc === 1
+        ? partBaseCap1
+        : partBaseCap2;
+  const partPlainBudget = Math.max(0, rawPartCap - 32);
+  if (partPlainBudget < 64) {
+    return {
+      mode: "pack",
+      format: "QST2",
+      coverFit,
+      compress,
+      bpc,
+      chosenBpc,
+      targetWidth,
+      targetHeight,
+      scaled: targetWidth !== coverInfo.origWidth || targetHeight !== coverInfo.origHeight,
+      baseCap1,
+      baseCap2,
+      maxSingleCap1,
+      maxSingleCap2,
+      totalParts: 0,
+      partPlainBudget: 0,
+      blockedReason:
+        "Cover dimensions at 'Keep exact pixels' are too small for multi-part headers. Select 'Auto-fit cover' instead.",
+    };
+  }
+  const totalParts = Math.ceil(secretSize / partPlainBudget);
+  const blockedReason =
+    coverFit === "exact" && totalParts > 2500
+      ? `At exact ${targetWidth}×${targetHeight} dimensions this file needs ${totalParts.toLocaleString()} PNGs. Switch to 'Auto-fit cover' for fast multi-PNG packs.`
+      : "";
+
+  return {
+    mode: "pack",
+    format: "QST2",
+    coverFit,
+    compress,
+    bpc,
+    chosenBpc,
+    targetWidth,
+    targetHeight,
+    scaled: targetWidth !== coverInfo.origWidth || targetHeight !== coverInfo.origHeight,
+    baseCap1,
+    baseCap2,
+    maxSingleCap1,
+    maxSingleCap2,
+    totalParts,
+    partPlainBudget,
+    blockedReason,
+  };
+}
+
+/**
+ * Hides any-size secret file inside any-size cover image:
+ * - Single lossless RGB24 PNG (`QST1`) when it fits inside <= 16 MP cover (scaled if needed in Auto-fit).
+ * - Streaming multi-PNG ZIP64 pack (`QST2`) when secret file exceeds single-PNG capacity.
+ */
+export async function exportStegoPackage(pool, coverFile, secretFile, opts = {}, callbacks = {}) {
+  const { password = "", compress = "auto", bpc = 0, coverFit = "auto", coverInfo } = opts;
+  const { signal, pauseGate, onProgress } = callbacks;
+  if (!coverFile || !secretFile || !coverInfo) {
+    throw new Error("Cover image and non-empty secret file are required.");
+  }
+  if (secretFile.size === 0) {
+    throw new Error("Secret file cannot be empty.");
+  }
+
+  const plan = computeStegoPlan(coverInfo, secretFile, { password, bpc, compress, coverFit });
+  if (!plan) throw new Error("Unable to plan stego package");
+  if (plan.blockedReason) throw new Error(plan.blockedReason);
+
+  const secretName = secretFile.name || "secret.bin";
+  const stem =
+    (coverFile.name || "cover").replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9._-]/g, "_") || "cover";
+
+  if (plan.mode === "single") {
+    onProgress?.({
+      stage: "single",
+      partsDone: 0,
+      totalParts: 1,
+      percent: 15,
+      detail: `Embedding ${secretName} into ${plan.targetWidth}×${plan.targetHeight} lossless PNG…`,
+    });
+    const res = await pool.call(
+      {
+        type: "stego-embed",
+        coverFile,
+        coverMime: coverFile.type || "image/png",
+        coverName: coverFile.name || "",
+        secretFile,
+        targetWidth: plan.targetWidth,
+        targetHeight: plan.targetHeight,
+        meta: {
+          name: secretName,
+          password,
+          compress,
+          bpc: plan.chosenBpc,
+          saltHex: password ? bytesToHex(stegoRandomBytes(16)) : "",
+          nonceHex: bytesToHex(stegoRandomBytes(24)),
+        },
+      },
+      [],
+      { workerIndex: 0, signal },
+    );
+    const pngBlob = new Blob([res.pngBytes], { type: "image/png" });
+    onProgress?.({ stage: "done", partsDone: 1, totalParts: 1, percent: 100 });
+    return {
+      kind: "single",
+      format: "QST1",
+      blob: pngBlob,
+      fileName: `${stem}-hidden.png`,
+      info: res.info,
+      totalParts: 1,
+    };
+  }
+
+  // Multi-part QST2 streaming ZIP64 pack
+  const transferIdHex = bytesToHex(stegoRandomBytes(16));
+  const encrypted = Boolean(password);
+  const saltBytes = encrypted ? stegoRandomBytes(16) : new Uint8Array(0);
+  const saltHex = encrypted ? bytesToHex(saltBytes) : "";
+
+  onProgress?.({
+    stage: "prepare",
+    partsDone: 0,
+    totalParts: plan.totalParts,
+    percent: 5,
+    detail: encrypted
+      ? "Hashing secret file & deriving Argon2id key in Rust WASM…"
+      : "Computing full-file BLAKE3 digest in Rust WASM…",
+  });
+
+  const prep = await pool.call(
+    {
+      type: "stego-prepare-pack",
+      coverFile,
+      coverMime: coverFile.type || "image/png",
+      coverName: coverFile.name || "",
+      secretFile,
+      password,
+      saltBytes: saltBytes.buffer,
+      targetWidth: plan.targetWidth,
+      targetHeight: plan.targetHeight,
+    },
+    encrypted ? [saltBytes.buffer] : [],
+    {
+      workerIndex: 0,
+      signal,
+      onProgress: (p) => {
+        onProgress?.({
+          stage: "hash",
+          partsDone: 0,
+          totalParts: plan.totalParts,
+          percent: Math.min(20, Math.round((p.percent || 0) * 0.2)),
+          detail: "Hashing secret file (BLAKE3)…",
+        });
+      },
+    },
+  );
+
+  const sink = await openTempWriter(`stego-zip-${transferIdHex}`);
+  const zipWriter = new Zip64StreamWriter(sink, { compressText: false });
+  const padDigits = Math.max(4, String(plan.totalParts).length);
+  const zipName = `${stem}-stego-pack.zip`;
+  let lastInfo = null;
+
+  try {
+    const manifest = {
+      format: "qrdrop-stego-pack",
+      protocolVersion: "QST2",
+      transferId: transferIdHex,
+      fileName: secretName,
+      originalSize: secretFile.size,
+      totalParts: plan.totalParts,
+      partPlainBudget: plan.partPlainBudget,
+      bpc: plan.chosenBpc,
+      compressed: compress !== "off",
+      encrypted,
+      fileBlake3: prep.fileBlake3Hex,
+      width: prep.width,
+      height: prep.height,
+    };
+    await zipWriter.addFile("stego-manifest.json", stegoEnc.encode(JSON.stringify(manifest, null, 2)), {
+      compress: false,
+    });
+
+    for (let i = 0; i < plan.totalParts; i += 1) {
+      await pauseGate?.waitIfPaused(signal);
+      if (signal?.aborted) throw new DOMException("Operation cancelled", "AbortError");
+
+      const start = i * plan.partPlainBudget;
+      const end = Math.min(secretFile.size, start + plan.partPlainBudget);
+      const partMeta = {
+        transferIdHex,
+        partIndex: i,
+        totalParts: plan.totalParts,
+        name: secretName,
+        originalSize: secretFile.size,
+        fileBlake3Hex: prep.fileBlake3Hex,
+        compress,
+        bpc: plan.chosenBpc,
+        encrypted,
+        saltHex,
+        nonceHex: bytesToHex(stegoRandomBytes(24)),
+      };
+
+      const res = await pool.call(
+        {
+          type: "stego-embed-pack-part",
+          secretFile,
+          start,
+          end,
+          meta: partMeta,
+          keyHandle: prep.keyHandle || 0,
+        },
+        [],
+        { workerIndex: 0, signal },
+      );
+      lastInfo = res.info;
+      const partName = `stego-part-${String(i + 1).padStart(padDigits, "0")}.png`;
+      await zipWriter.addFile(partName, new Uint8Array(res.pngBytes), { compress: false });
+
+      const pct = 20 + Math.round(((i + 1) / plan.totalParts) * 80);
+      onProgress?.({
+        stage: "pack",
+        partsDone: i + 1,
+        totalParts: plan.totalParts,
+        percent: pct,
+        detail: `Encoded & archived part ${i + 1} / ${plan.totalParts} PNGs…`,
+      });
+    }
+
+    await zipWriter.finish();
+    await sink.close();
+    const outFile = await sink.getFile(zipName, "application/zip");
+    return {
+      kind: "pack",
+      format: "QST2",
+      blob: outFile,
+      fileName: zipName,
+      totalParts: plan.totalParts,
+      bpc: plan.chosenBpc,
+      width: prep.width,
+      height: prep.height,
+      compressed: Boolean(lastInfo?.compressed),
+      encrypted,
+      fileBlake3Hex: prep.fileBlake3Hex,
+      originalSize: secretFile.size,
+      name: secretName,
+    };
+  } catch (err) {
+    await sink.abort?.().catch(() => undefined);
+    throw err;
+  } finally {
+    await pool
+      .call({ type: "stego-free-pack", keyHandle: prep.keyHandle || 0 }, [], { workerIndex: 0 })
+      .catch(() => undefined);
+  }
+}
+
+/**
+ * Inspects a single stego PNG (`QST1` or `QST2`), a `.zip`/`.zip64` stego pack,
+ * OR multiple selected `.png` parts (merging optionally into an existing QST2 inspection).
+ */
+export async function inspectStegoSources(pool, files, opts = {}) {
+  const list = Array.from(files || []).filter(Boolean);
+  if (!list.length) throw new Error("No stego image or ZIP selected.");
+  const { signal, onProgress, resumeInspect } = opts;
+
+  const isZipFile = async (f) => {
+    if (/\.zip$/i.test(f.name || "") || f.type === "application/zip") return true;
+    if (f.size >= 4) {
+      const head = new Uint8Array(await f.slice(0, 4).arrayBuffer());
+      if (head[0] === 0x50 && head[1] === 0x4b && (head[2] === 0x03 || head[2] === 0x05)) return true;
+    }
+    return false;
+  };
+  if (list.length === 1 && !(await isZipFile(list[0])) && !resumeInspect) {
+    const f = list[0];
+    const info = await pool.call(
+      {
+        type: "stego-inspect",
+        imageFile: f,
+        imageMime: f.type || "image/png",
+        imageName: f.name || "",
+      },
+      [],
+      { workerIndex: 0, signal },
+    );
+    if (info.format !== "QST2") {
+      return {
+        kind: "single",
+        format: "QST1",
+        info,
+        sourceFile: f,
+        ready: true,
+        foundParts: 1,
+        totalParts: 1,
+        missingIndices: [],
+      };
+    }
+    const partsByIndex = new Map([[info.partIndex, { sourceKind: "file", file: f, info }]]);
+    const missingIndices = [];
+    for (let i = 0; i < info.totalParts; i += 1) {
+      if (!partsByIndex.has(i)) missingIndices.push(i);
+    }
+    return {
+      kind: "pack",
+      format: "QST2",
+      info,
+      partsByIndex,
+      foundParts: partsByIndex.size,
+      totalParts: info.totalParts,
+      missingIndices,
+      ready: missingIndices.length === 0,
+      rejected: 0,
+      duplicates: 0,
+      previewBlob: f,
+    };
+  }
+
+  // Queue entries from ZIP archives and/or individual image files
+  const candidates = [];
+  for (const f of list) {
+    if (await isZipFile(f)) {
+      const zr = new ZipReader(f, { maxEntryBytes: 256 * 1024 * 1024 });
+      const entries = await zr.open();
+      for (const entry of entries) {
+        if (entry.name.startsWith("__MACOSX/") || entry.name.endsWith("/")) continue;
+        if (/\.png$/i.test(entry.name)) {
+          candidates.push({ sourceKind: "zip-entry", reader: zr, entry, name: entry.name });
+        }
+      }
+    } else {
+      candidates.push({ sourceKind: "file", file: f, name: f.name || "stego.png" });
+    }
+  }
+  if (!candidates.length) {
+    throw new Error("No PNG stego images found in the selected input.");
+  }
+
+  const partsByIndex = resumeInspect?.kind === "pack" ? new Map(resumeInspect.partsByIndex) : new Map();
+  let anchorInfo = resumeInspect?.kind === "pack" ? resumeInspect.info : null;
+  let duplicates = resumeInspect?.duplicates || 0;
+  let rejected = resumeInspect?.rejected || 0;
+  let lastError = "";
+  let previewBlob = resumeInspect?.previewBlob || null;
+  let firstSingle = null;
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    if (signal?.aborted) throw new DOMException("Operation cancelled", "AbortError");
+    const item = candidates[i];
+    try {
+      let info;
+      if (item.sourceKind === "zip-entry") {
+        const bytes = await item.reader.readEntry(item.entry);
+        if (!previewBlob && i === 0) previewBlob = new Blob([bytes], { type: "image/png" });
+        info = await pool.call(
+          { type: "stego-inspect", imageBytes: bytes.buffer, imageMime: "image/png", imageName: item.name },
+          [bytes.buffer],
+          { workerIndex: 0, signal },
+        );
+      } else {
+        if (!previewBlob) previewBlob = item.file;
+        info = await pool.call(
+          { type: "stego-inspect", imageFile: item.file, imageMime: item.file.type || "image/png", imageName: item.name },
+          [],
+          { workerIndex: 0, signal },
+        );
+      }
+
+      if (info.format !== "QST2") {
+        if (candidates.length === 1 && !anchorInfo) {
+          firstSingle = {
+            kind: "single",
+            format: "QST1",
+            info,
+            sourceFile: item.sourceKind === "file" ? item.file : null,
+            sourceReader: item.sourceKind === "zip-entry" ? item.reader : null,
+            sourceEntry: item.sourceKind === "zip-entry" ? item.entry : null,
+            ready: true,
+            foundParts: 1,
+            totalParts: 1,
+            missingIndices: [],
+            previewBlob,
+          };
+          break;
+        }
+        rejected += 1;
+        continue;
+      }
+
+      if (!anchorInfo) {
+        anchorInfo = info;
+      } else if (
+        info.transferId !== anchorInfo.transferId ||
+        info.totalParts !== anchorInfo.totalParts ||
+        info.originalSize !== anchorInfo.originalSize ||
+        info.fileBlake3Hex !== anchorInfo.fileBlake3Hex
+      ) {
+        rejected += 1;
+        lastError = "Mixed stego pack parts from different transfers.";
+        continue;
+      }
+
+      if (partsByIndex.has(info.partIndex)) {
+        duplicates += 1;
+      } else {
+        partsByIndex.set(info.partIndex, { ...item, info });
+      }
+    } catch (err) {
+      if (err?.name === "AbortError") throw err;
+      rejected += 1;
+      lastError = err instanceof Error ? err.message : "Invalid stego PNG";
+    } finally {
+      onProgress?.({
+        stage: "inspect",
+        done: i + 1,
+        total: candidates.length,
+        percent: Math.round(((i + 1) / candidates.length) * 100),
+      });
+    }
+  }
+
+  if (firstSingle) return firstSingle;
+  if (!anchorInfo || partsByIndex.size === 0) {
+    throw new Error(lastError || "No valid QRDrop QST1 or QST2 stego PNGs found.");
+  }
+
+  const missingIndices = [];
+  for (let idx = 0; idx < anchorInfo.totalParts; idx += 1) {
+    if (!partsByIndex.has(idx)) missingIndices.push(idx);
+  }
+  return {
+    kind: "pack",
+    format: "QST2",
+    info: anchorInfo,
+    partsByIndex,
+    foundParts: partsByIndex.size,
+    totalParts: anchorInfo.totalParts,
+    missingIndices,
+    ready: missingIndices.length === 0,
+    duplicates,
+    rejected,
+    previewBlob,
+  };
+}
+
+/**
+ * Extracts & verifies either a single `QST1` PNG or a complete multi-part `QST2` pack.
+ */
+export async function extractStegoSources(pool, inspected, password = "", opts = {}) {
+  const { signal, onProgress } = opts;
+  if (!inspected) throw new Error("Inspect a stego PNG or pack first.");
+
+  if (inspected.kind === "single") {
+    let payload;
+    let transfer = [];
+    if (inspected.sourceFile) {
+      payload = {
+        type: "stego-extract",
+        imageFile: inspected.sourceFile,
+        imageMime: inspected.sourceFile.type || "image/png",
+        imageName: inspected.sourceFile.name || "",
+        password: password || "",
+      };
+    } else if (inspected.sourceReader && inspected.sourceEntry) {
+      const raw = await inspected.sourceReader.readEntry(inspected.sourceEntry);
+      payload = {
+        type: "stego-extract",
+        imageBytes: raw.buffer,
+        imageMime: "image/png",
+        imageName: inspected.sourceEntry.name || "",
+        password: password || "",
+      };
+      transfer = [raw.buffer];
+    } else {
+      throw new Error("Missing single stego source");
+    }
+    const res = await pool.call(payload, transfer, { workerIndex: 0, signal });
+    const bytes = new Uint8Array(res.bytes);
+    return {
+      name: res.meta.name,
+      originalSize: res.meta.originalSize,
+      blake3: res.meta.blake3,
+      file: new File([bytes], res.meta.name, { type: "application/octet-stream" }),
+    };
+  }
+
+  if (!inspected.ready || inspected.missingIndices.length > 0) {
+    throw new Error(
+      `Missing ${inspected.missingIndices.length} stego part(s) (e.g. #${inspected.missingIndices
+        .slice(0, 8)
+        .map((n) => n + 1)
+        .join(", ")}). Add all parts before extracting.`,
+    );
+  }
+
+  const info = inspected.info;
+  if (info.encrypted && !password) {
+    throw new Error("Passphrase required to decrypt this QST2 stego pack.");
+  }
+
+  let keyHandle = 0;
+  if (info.encrypted) {
+    onProgress?.({
+      stage: "kdf",
+      partsDone: 0,
+      totalParts: info.totalParts,
+      percent: 5,
+      detail: "Deriving Argon2id master key…",
+    });
+    const saltBytes = hexToBytes(info.saltHex);
+    const derived = await pool.call(
+      {
+        type: "stego-derive-key",
+        password,
+        saltBytes: saltBytes.buffer,
+        kdfMKib: info.kdfMKib || 0,
+        kdfT: info.kdfT || 0,
+        kdfP: info.kdfP || 0,
+      },
+      [saltBytes.buffer],
+      { workerIndex: 0, signal },
+    );
+    keyHandle = derived.keyHandle;
+  }
+
+  const hashInit = await pool.call({ type: "stego-blake3-new" }, [], { workerIndex: 0, signal });
+  const hashHandle = hashInit.hashHandle;
+  const writer = await openTempWriter(`stego-out-${info.transferId}`);
+
+  try {
+    for (let i = 0; i < info.totalParts; i += 1) {
+      if (signal?.aborted) throw new DOMException("Operation cancelled", "AbortError");
+      const part = inspected.partsByIndex.get(i);
+      if (!part) throw new Error(`Missing stego part #${i + 1}`);
+
+      let extracted;
+      if (part.sourceKind === "zip-entry") {
+        const raw = await part.reader.readEntry(part.entry);
+        extracted = await pool.call(
+          {
+            type: "stego-extract-pack-part",
+            imageBytes: raw.buffer,
+            imageMime: "image/png",
+            imageName: part.name,
+            keyHandle,
+            password: password || "",
+          },
+          [raw.buffer],
+          { workerIndex: 0, signal },
+        );
+      } else {
+        extracted = await pool.call(
+          {
+            type: "stego-extract-pack-part",
+            imageFile: part.file,
+            imageMime: part.file.type || "image/png",
+            imageName: part.name,
+            keyHandle,
+            password: password || "",
+          },
+          [],
+          { workerIndex: 0, signal },
+        );
+      }
+
+      if (
+        extracted.meta.transferId !== info.transferId ||
+        extracted.meta.partIndex !== i ||
+        extracted.meta.fileBlake3 !== info.fileBlake3Hex
+      ) {
+        throw new Error(`Part #${i + 1} header mismatch during extraction.`);
+      }
+
+      const plainBytes = new Uint8Array(extracted.bytes);
+      const hashCopy = plainBytes.slice();
+      await pool.call(
+        { type: "stego-blake3-feed", hashHandle, bytes: hashCopy.buffer },
+        [hashCopy.buffer],
+        { workerIndex: 0, signal },
+      );
+      await writer.write(plainBytes);
+
+      onProgress?.({
+        stage: "extract",
+        partsDone: i + 1,
+        totalParts: info.totalParts,
+        percent: 10 + Math.round(((i + 1) / info.totalParts) * 85),
+        detail: `Verified & extracted part ${i + 1} / ${info.totalParts}…`,
+      });
+    }
+
+    const fin = await pool.call({ type: "stego-blake3-finish", hashHandle }, [], { workerIndex: 0, signal });
+    if (fin.hex !== info.fileBlake3Hex) {
+      throw new Error("Reassembled file failed full-file BLAKE3 verification.");
+    }
+    await writer.close();
+    const outFile = await writer.getFile(info.name, "application/octet-stream");
+    if (outFile.size !== info.originalSize) {
+      throw new Error(`Reassembled size (${outFile.size}) does not match expected (${info.originalSize}).`);
+    }
+    onProgress?.({ stage: "done", partsDone: info.totalParts, totalParts: info.totalParts, percent: 100 });
+    return {
+      name: info.name,
+      originalSize: info.originalSize,
+      blake3: fin.hex,
+      file: outFile,
+    };
+  } catch (err) {
+    await writer.abort?.().catch(() => undefined);
+    throw err;
+  } finally {
+    if (keyHandle) {
+      await pool.call({ type: "stego-free-pack", keyHandle }, [], { workerIndex: 0 }).catch(() => undefined);
+    }
+  }
+}
+

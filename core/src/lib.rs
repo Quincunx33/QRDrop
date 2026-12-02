@@ -1000,6 +1000,16 @@ unsafe fn view<'a>(ptr: *const u8, len: u32) -> Result<&'a [u8], String> {
     Ok(std::slice::from_raw_parts(ptr, len as usize))
 }
 
+unsafe fn view_mut<'a>(ptr: *mut u8, len: u32) -> Result<&'a mut [u8], String> {
+    if len == 0 {
+        return Ok(&mut []);
+    }
+    if ptr.is_null() {
+        return Err("null mutable buffer".into());
+    }
+    Ok(std::slice::from_raw_parts_mut(ptr, len as usize))
+}
+
 fn package_blob(pkg: &Package) -> Vec<u8> {
     let json = serde_json::to_vec(&pkg.meta).unwrap_or_else(|_| b"{}".to_vec());
     let mut out = Vec::new();
@@ -1564,7 +1574,7 @@ pub unsafe extern "C" fn qrd_stego_embed(
     height: u32,
     meta_ptr: *const u8,
     meta_len: u32,
-    rgba_ptr: *const u8,
+    rgba_ptr: *mut u8,
     rgba_len: u32,
     file_ptr: *const u8,
     file_len: u32,
@@ -1572,17 +1582,13 @@ pub unsafe extern "C" fn qrd_stego_embed(
     let result: Result<Vec<u8>, String> = (|| {
         let meta = view(meta_ptr, meta_len)?;
         let meta_str = std::str::from_utf8(meta).map_err(|_| "stego options not UTF-8".to_string())?;
-        let rgba_in = view(rgba_ptr, rgba_len)?;
+        let rgba = view_mut(rgba_ptr, rgba_len)?;
         let file = view(file_ptr, file_len)?;
-        let mut rgba = rgba_in.to_vec();
-        let info = stego_embed_rgba(&mut rgba, width, height, meta_str, file)?;
+        let info = stego_embed_rgba(rgba, width, height, meta_str, file)?;
         let json = serde_json::to_vec(&info).map_err(|e| e.to_string())?;
-        let mut out = Vec::with_capacity(1 + 4 + json.len() + 4 + rgba.len());
+        let mut out = Vec::with_capacity(1 + json.len());
         out.push(1);
-        out.extend_from_slice(&le_u32(json.len() as u32));
         out.extend_from_slice(&json);
-        out.extend_from_slice(&le_u32(rgba.len() as u32));
-        out.extend_from_slice(&rgba);
         Ok(out)
     })();
     match result {
@@ -1648,6 +1654,233 @@ pub unsafe extern "C" fn qrd_stego_extract(
     match result {
         Ok(bytes) => finish(bytes),
         Err(e) => fail(&e),
+    }
+}
+
+static STEGO_NEXT_HANDLE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+static STEGO_KEYS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u32, zeroize::Zeroizing<[u8; 32]>>>> =
+    std::sync::OnceLock::new();
+static STEGO_HASHERS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u32, blake3::Hasher>>> =
+    std::sync::OnceLock::new();
+
+fn stego_keys() -> &'static std::sync::Mutex<std::collections::HashMap<u32, zeroize::Zeroizing<[u8; 32]>>> {
+    STEGO_KEYS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn stego_hashers() -> &'static std::sync::Mutex<std::collections::HashMap<u32, blake3::Hasher>> {
+    STEGO_HASHERS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+#[no_mangle]
+pub extern "C" fn qrd_stego_part_capacity(
+    width: u32,
+    height: u32,
+    bpc: u32,
+    name_len: u32,
+    encrypted: u32,
+) -> u32 {
+    stego_part_max_plain_bytes(width, height, bpc as u8, name_len as usize, encrypted != 0)
+        .unwrap_or(0)
+        .min(u32::MAX as usize) as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn qrd_stego_derive_key(
+    pass_ptr: *const u8,
+    pass_len: u32,
+    salt_ptr: *const u8,
+    salt_len: u32,
+    m_kib: u32,
+    t_cost: u32,
+    p_cost: u32,
+) -> u64 {
+    let result: Result<Vec<u8>, String> = (|| {
+        let pass = view(pass_ptr, pass_len)?;
+        let salt_slice = view(salt_ptr, salt_len)?;
+        let password =
+            std::str::from_utf8(pass).map_err(|_| "passphrase is not UTF-8".to_string())?;
+        if salt_slice.len() != 16 {
+            return Err("stego Argon2id requires a 16-byte salt".into());
+        }
+        let mut salt = [0u8; 16];
+        salt.copy_from_slice(salt_slice);
+        let m = if m_kib == 0 { V2_ARGON2_M_KIB } else { m_kib };
+        let t = if t_cost == 0 { V2_ARGON2_T } else { t_cost.min(255) as u8 };
+        let p = if p_cost == 0 { V2_ARGON2_P } else { p_cost.min(255) as u8 };
+        let key = derive_key_argon2id(password, &salt, m, t, p)?;
+        let handle = STEGO_NEXT_HANDLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        stego_keys()
+            .lock()
+            .map_err(|_| "stego key table poisoned".to_string())?
+            .insert(handle, key);
+        let mut out = Vec::with_capacity(5);
+        out.push(1);
+        out.extend_from_slice(&le_u32(handle));
+        Ok(out)
+    })();
+    match result {
+        Ok(bytes) => finish(bytes),
+        Err(e) => fail(&e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qrd_stego_key_free(handle: u32) {
+    if handle == 0 {
+        return;
+    }
+    if let Ok(mut map) = stego_keys().lock() {
+        map.remove(&handle);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn qrd_stego_part_embed(
+    width: u32,
+    height: u32,
+    meta_ptr: *const u8,
+    meta_len: u32,
+    rgba_ptr: *mut u8,
+    rgba_len: u32,
+    slice_ptr: *const u8,
+    slice_len: u32,
+    key_handle: u32,
+) -> u64 {
+    let result: Result<Vec<u8>, String> = (|| {
+        let meta = view(meta_ptr, meta_len)?;
+        let meta_str = std::str::from_utf8(meta).map_err(|_| "stego part options not UTF-8".to_string())?;
+        let rgba = view_mut(rgba_ptr, rgba_len)?;
+        let slice = view(slice_ptr, slice_len)?;
+        let key_copy = if key_handle != 0 {
+            let map = stego_keys().lock().map_err(|_| "stego key table poisoned".to_string())?;
+            Some(
+                map.get(&key_handle)
+                    .ok_or_else(|| "invalid stego key handle".to_string())?
+                    .clone(),
+            )
+        } else {
+            None
+        };
+        let info = stego_part_embed_rgba(
+            rgba,
+            width,
+            height,
+            meta_str,
+            slice,
+            key_copy.as_deref(),
+        )?;
+        let json = serde_json::to_vec(&info).map_err(|e| e.to_string())?;
+        let mut out = Vec::with_capacity(1 + json.len());
+        out.push(1);
+        out.extend_from_slice(&json);
+        Ok(out)
+    })();
+    match result {
+        Ok(bytes) => finish(bytes),
+        Err(e) => fail(&e),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn qrd_stego_part_extract(
+    width: u32,
+    height: u32,
+    rgba_ptr: *const u8,
+    rgba_len: u32,
+    key_handle: u32,
+    pass_ptr: *const u8,
+    pass_len: u32,
+) -> u64 {
+    let result: Result<Vec<u8>, String> = (|| {
+        let rgba = view(rgba_ptr, rgba_len)?;
+        let pass = view(pass_ptr, pass_len)?;
+        let password =
+            std::str::from_utf8(pass).map_err(|_| "passphrase is not UTF-8".to_string())?;
+        let key_copy = if key_handle != 0 {
+            let map = stego_keys().lock().map_err(|_| "stego key table poisoned".to_string())?;
+            Some(
+                map.get(&key_handle)
+                    .ok_or_else(|| "invalid stego key handle".to_string())?
+                    .clone(),
+            )
+        } else {
+            None
+        };
+        let res = stego_part_extract_rgba(rgba, width, height, key_copy.as_deref(), password)?;
+        let meta = serde_json::json!({
+            "format": res.format,
+            "transferId": hex32(&res.transfer_id),
+            "partIndex": res.part_index,
+            "totalParts": res.total_parts,
+            "name": res.name,
+            "originalSize": res.original_size,
+            "partPlainSize": res.bytes.len(),
+            "compressed": res.compressed,
+            "encrypted": res.encrypted,
+            "bpc": res.bpc,
+            "fileBlake3": hex32(&res.file_blake3),
+        });
+        let json = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
+        let mut out = Vec::with_capacity(1 + 4 + json.len() + 4 + res.bytes.len());
+        out.push(1);
+        out.extend_from_slice(&le_u32(json.len() as u32));
+        out.extend_from_slice(&json);
+        out.extend_from_slice(&le_u32(res.bytes.len() as u32));
+        out.extend_from_slice(&res.bytes);
+        Ok(out)
+    })();
+    match result {
+        Ok(bytes) => finish(bytes),
+        Err(e) => fail(&e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qrd_blake3_new() -> u32 {
+    let handle = STEGO_NEXT_HANDLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if let Ok(mut map) = stego_hashers().lock() {
+        map.insert(handle, blake3::Hasher::new());
+        handle
+    } else {
+        0
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn qrd_blake3_feed(handle: u32, ptr: *const u8, len: u32) -> u32 {
+    let Ok(slice) = view(ptr, len) else {
+        return 0;
+    };
+    if let Ok(mut map) = stego_hashers().lock() {
+        if let Some(h) = map.get_mut(&handle) {
+            h.update(slice);
+            return 1;
+        }
+    }
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn qrd_blake3_finish(handle: u32) -> u64 {
+    let result: Result<Vec<u8>, String> = (|| {
+        let mut map = stego_hashers().lock().map_err(|_| "hasher table poisoned".to_string())?;
+        let h = map.remove(&handle).ok_or_else(|| "invalid blake3 handle".to_string())?;
+        let digest = h.finalize();
+        let mut out = Vec::with_capacity(33);
+        out.push(1);
+        out.extend_from_slice(digest.as_bytes());
+        Ok(out)
+    })();
+    match result {
+        Ok(bytes) => finish(bytes),
+        Err(e) => fail(&e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qrd_blake3_free(handle: u32) {
+    if let Ok(mut map) = stego_hashers().lock() {
+        map.remove(&handle);
     }
 }
 

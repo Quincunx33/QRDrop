@@ -4,8 +4,12 @@ import {
   PauseGate,
   WorkerPool,
   computeCoverage,
+  computeStegoPlan,
+  exportStegoPackage,
   exportV2Zip64,
+  extractStegoSources,
   importReceiveFiles,
+  inspectStegoSources,
   prepareV2Transfer,
   rebuildTransferStream,
   renderSingleShardPreview,
@@ -235,6 +239,14 @@ export function mountQrDrop(root = document.querySelector("#qrdrop-app")) {
               </div>
             </div>
 
+            <div class="field-group">
+              <label class="field-label" for="stego-cover-fit">Cover scaling &amp; multi-PNG packing</label>
+              <select id="stego-cover-fit">
+                <option value="auto" selected>Auto-fit (scale small/huge cover cleanly; multi-PNG ZIP64 if larger)</option>
+                <option value="exact">Keep exact cover dimensions (split into N PNGs if needed)</option>
+              </select>
+            </div>
+
             <details class="protect-details">
               <summary><span>＋</span> Lock hidden payload (Argon2id + XChaCha20-Poly1305)</summary>
               <div class="password-wrap">
@@ -250,23 +262,33 @@ export function mountQrDrop(root = document.querySelector("#qrdrop-app")) {
                 <span>Secret: <b id="stego-est-secret">—</b></span>
                 <span>1 bit/ch max: <b id="stego-est-cap1">—</b></span>
                 <span>2 bits/ch max: <b id="stego-est-cap2">—</b></span>
+                <span>Output plan: <b id="stego-est-plan">—</b></span>
               </div>
               <div class="warn-banner" id="stego-warning" hidden></div>
             </div>
 
             <div class="action-row">
               <button class="primary-button" id="stego-embed-button" type="button" disabled><span>Hide file in image (PNG)</span><span aria-hidden="true">↗</span></button>
+              <button class="ghost-button" id="stego-pause" type="button" hidden>Pause</button>
+              <button class="ghost-button is-danger" id="stego-cancel" type="button" hidden>Cancel</button>
             </div>
+
+            <div class="progress-card" id="stego-progress" hidden>
+              <div class="progress-top"><span id="stego-stage">Preparing…</span><span id="stego-pct">0%</span></div>
+              <div class="progress-bar-track"><div class="progress-bar-fill" id="stego-bar"></div></div>
+              <div class="progress-sub" id="stego-progress-sub"></div>
+            </div>
+
             <p class="status-line" id="stego-embed-status" role="status" aria-live="polite">Choose a cover image and secret file to embed locally in Rust WASM.</p>
           </div>
 
           <div class="preview-column">
             <div class="preview-head">
-              <div><p class="eyebrow">PREVIEW &amp; EXTRACT</p><h3>Reveal hidden file from PNG</h3></div>
+              <div><p class="eyebrow">PREVIEW &amp; EXTRACT</p><h3>Reveal hidden file from PNG or ZIP64</h3></div>
               <span class="preview-number" id="stego-preview-badge">—</span>
             </div>
 
-            <div class="stego-stage" id="stego-stage">
+            <div class="stego-stage" id="stego-stage-box">
               <div class="empty-mark" id="stego-empty-mark" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
               <p id="stego-stage-hint">Cover or stego PNG preview appears here.</p>
               <img id="stego-preview-img" hidden alt="Steganography image preview">
@@ -279,11 +301,16 @@ export function mountQrDrop(root = document.querySelector("#qrdrop-app")) {
             <div class="result-meta" id="stego-result-meta" hidden></div>
 
             <div class="stego-extract-box">
-              <label class="field-label" for="stego-extract-file">Extract hidden file from a stego PNG</label>
-              <input id="stego-extract-file" class="visually-hidden" type="file" accept="image/png,image/*">
+              <label class="field-label" for="stego-extract-file">Extract hidden file from a stego PNG, PNG parts, or ZIP64 pack</label>
+              <input id="stego-extract-file" class="visually-hidden" type="file" accept=".zip,application/zip,image/png,image/*" multiple>
               <div class="picker-row stego-picker-row">
-                <button class="secondary-button" id="stego-extract-pick" type="button">Choose PNG to extract <span>＋</span></button>
-                <span class="progress-sub" id="stego-extract-file-name">Lossless PNG recommended</span>
+                <button class="secondary-button" id="stego-extract-pick" type="button">Choose PNG or ZIP64 pack <span>＋</span></button>
+                <span class="progress-sub" id="stego-extract-file-name">Single PNG, multi-PNG parts, or ZIP64</span>
+              </div>
+              <div class="progress-card" id="stego-extract-progress" hidden>
+                <div class="progress-top"><span id="stego-extract-stage">Inspecting…</span><span id="stego-extract-pct">0%</span></div>
+                <div class="progress-bar-track"><div class="progress-bar-fill" id="stego-extract-bar"></div></div>
+                <div class="progress-sub" id="stego-extract-progress-sub"></div>
               </div>
               <div class="coverage-box" id="stego-detected-box" hidden></div>
               <div class="receive-password stego-extract-pass">
@@ -293,7 +320,7 @@ export function mountQrDrop(root = document.querySelector("#qrdrop-app")) {
               <div class="action-row">
                 <button class="primary-button" id="stego-extract-button" type="button" disabled><span>Extract &amp; verify file</span><span aria-hidden="true">↗</span></button>
               </div>
-              <p class="status-line" id="stego-extract-status" role="status" aria-live="polite">Select a stego PNG image to inspect for hidden files.</p>
+              <p class="status-line" id="stego-extract-status" role="status" aria-live="polite">Select a stego PNG image or ZIP64 pack to inspect for hidden files.</p>
             </div>
           </div>
         </div>
@@ -1203,16 +1230,18 @@ async function initSharedRouteIfPresent() {
   }
 }
 
-// ── Steganography Tab (Rust WASM QST1) ──────────────────────────────────────
+// ── Steganography Tab (Rust WASM QST1 Single PNG + QST2 Multi-PNG ZIP64) ─
 
 let stegoCoverFile = null;
-let stegoCoverInfo = null; // { width, height, cap1, cap2 }
+let stegoCoverInfo = null;
 let stegoSecretFile = null;
 let stegoOutputBlob = null;
 let stegoOutputName = "qrdrop-stego.png";
 let stegoPreviewUrl = null;
-let stegoExtractSource = null; // File | Blob
-let stegoInspectInfo = null;
+let stegoInspectResult = null;
+let stegoEmbedAbort = null;
+let stegoEmbedPauseGate = null;
+let stegoExtractAbort = null;
 
 function setStegoPreview(blob, badgeText) {
   if (stegoPreviewUrl) {
@@ -1236,34 +1265,74 @@ function setStegoPreview(blob, badgeText) {
   $("#stego-preview-badge").textContent = badgeText || "PNG";
 }
 
+function getCurrentStegoPlan() {
+  if (!stegoCoverInfo) return null;
+  return computeStegoPlan(stegoCoverInfo, stegoSecretFile, {
+    password: $("#stego-embed-password").value,
+    bpc: Number($("#stego-bpc").value || 0),
+    compress: $("#stego-compress").value,
+    coverFit: $("#stego-cover-fit").value,
+  });
+}
+
+function setStegoEmbedBusy(busy, stageText = "") {
+  $("#stego-embed-button").disabled = busy;
+  $("#stego-pause").hidden = !busy;
+  $("#stego-cancel").hidden = !busy;
+  $("#stego-progress").hidden = !busy && $("#stego-bar").style.width === "0%";
+  if (stageText) $("#stego-stage").textContent = stageText;
+}
+
 function updateStegoFitUI() {
   const estBox = $("#stego-estimate");
   const warnEl = $("#stego-warning");
   const btn = $("#stego-embed-button");
+  const btnLabel = btn.querySelector("span");
   if (!stegoCoverInfo) {
     estBox.hidden = true;
     btn.disabled = true;
+    if (btnLabel) btnLabel.textContent = "Hide file in image (PNG)";
     return;
   }
-  estBox.hidden = false;
-  $("#stego-est-dims").textContent = `${stegoCoverInfo.width}×${stegoCoverInfo.height}`;
-  $("#stego-est-secret").textContent = stegoSecretFile ? formatSize(stegoSecretFile.size) : "—";
-  $("#stego-est-cap1").textContent = formatSize(stegoCoverInfo.cap1);
-  $("#stego-est-cap2").textContent = formatSize(stegoCoverInfo.cap2);
 
-  const bpcMode = Number($("#stego-bpc").value || 0);
+  const plan = getCurrentStegoPlan();
+  estBox.hidden = false;
+  const origDims = `${stegoCoverInfo.origWidth}×${stegoCoverInfo.origHeight}`;
+  const targetDims = `${plan.targetWidth}×${plan.targetHeight}`;
+  $("#stego-est-dims").textContent = plan.scaled ? `${origDims} → ${targetDims}` : targetDims;
+  $("#stego-est-secret").textContent = stegoSecretFile ? formatSize(stegoSecretFile.size) : "—";
+
+  const showCap1 = plan.coverFit === "auto" && plan.mode === "single" ? plan.maxSingleCap1 : plan.baseCap1;
+  const showCap2 = plan.coverFit === "auto" && plan.mode === "single" ? plan.maxSingleCap2 : plan.baseCap2;
+  $("#stego-est-cap1").textContent =
+    plan.coverFit === "auto" ? `${formatSize(plan.baseCap1)} (up to ${formatSize(plan.maxSingleCap1)} auto)` : formatSize(showCap1);
+  $("#stego-est-cap2").textContent =
+    plan.coverFit === "auto" ? `${formatSize(plan.baseCap2)} (up to ${formatSize(plan.maxSingleCap2)}/PNG)` : formatSize(showCap2);
+  $("#stego-est-plan").textContent = !stegoSecretFile
+    ? "Choose a secret file"
+    : plan.mode === "pack"
+      ? `${plan.totalParts.toLocaleString()} lossless PNGs in ZIP64 (QST2)`
+      : "1 lossless PNG (QST1)";
+
+  if (btnLabel) {
+    btnLabel.textContent = plan.mode === "pack" ? "Hide in multi-PNG ZIP64 pack" : "Hide file in image (PNG)";
+  }
+
   const warnings = [];
+  if (stegoCoverInfo.hasTransparency) {
+    warnings.push("Transparent cover pixels detected: alpha will be flattened to opaque RGB24 PNG so browser PNG writers never destroy LSBs.");
+  }
+  const origPx = (stegoCoverInfo.origWidth || stegoCoverInfo.width) * (stegoCoverInfo.origHeight || stegoCoverInfo.height);
+  if (origPx > 16_000_000) {
+    warnings.push(
+      `Ultra-high-res cover (${(origPx / 1_000_000).toFixed(1)} MP) auto-scaled to ${targetDims} cleanly so memory stays bounded.`,
+    );
+  }
   if (stegoSecretFile) {
     if (stegoSecretFile.size === 0) {
       warnings.push("Secret file is empty.");
-    } else if (bpcMode === 1 && stegoSecretFile.size > stegoCoverInfo.cap1) {
-      warnings.push(
-        `Raw file (${formatSize(stegoSecretFile.size)}) exceeds 1 bit/ch max (${formatSize(stegoCoverInfo.cap1)}). Compression or Auto (1→2 bit/ch) may fit.`,
-      );
-    } else if (stegoSecretFile.size > stegoCoverInfo.cap2 && $("#stego-compress").value === "off") {
-      warnings.push(
-        `Uncompressed file (${formatSize(stegoSecretFile.size)}) exceeds max 2 bit/ch capacity (${formatSize(stegoCoverInfo.cap2)}).`,
-      );
+    } else if (plan.blockedReason) {
+      warnings.push(plan.blockedReason);
     }
   }
   if (warnings.length) {
@@ -1272,7 +1341,7 @@ function updateStegoFitUI() {
   } else {
     warnEl.hidden = true;
   }
-  btn.disabled = !stegoCoverFile || !stegoSecretFile || stegoSecretFile.size === 0;
+  btn.disabled = !stegoCoverFile || !stegoSecretFile || stegoSecretFile.size === 0 || Boolean(plan.blockedReason);
 }
 
 async function loadStegoCover(file) {
@@ -1281,6 +1350,8 @@ async function loadStegoCover(file) {
   stegoOutputBlob = null;
   $("#stego-output-actions").hidden = true;
   $("#stego-result-meta").hidden = true;
+  $("#stego-bar").style.width = "0%";
+  $("#stego-progress").hidden = true;
 
   if (!file) {
     $("#stego-cover-name").textContent = "Drop cover image or browse";
@@ -1293,24 +1364,30 @@ async function loadStegoCover(file) {
   setStegoPreview(file, "COVER");
 
   try {
-    const buf = await file.arrayBuffer();
     const res = await pool.call(
       {
         type: "stego-probe-cover",
-        coverBytes: buf,
+        coverFile: file,
         coverMime: file.type || "image/png",
+        coverName: file.name || "",
         nameLen: new TextEncoder().encode(stegoSecretFile?.name || "secret.bin").length,
         encrypted: Boolean($("#stego-embed-password").value),
       },
-      [buf],
+      [],
       { workerIndex: 0 },
     );
     if (disposed) return;
     stegoCoverInfo = res;
     updateStegoFitUI();
+    const plan = getCurrentStegoPlan();
+    const origLabel = `${res.origWidth}×${res.origHeight}`;
+    const note =
+      res.origWidth !== res.width || res.origHeight !== res.height
+        ? `Cover ${origLabel} prepared as ${res.width}×${res.height}`
+        : `Cover ${origLabel}`;
     setStatus(
       $("#stego-embed-status"),
-      `Cover ${res.width}×${res.height} holds up to ${formatSize(res.cap1)} (1 bit/ch) or ${formatSize(res.cap2)} (2 bits/ch).`,
+      `${note} — fits up to ${formatSize(plan.maxSingleCap2)} in 1 PNG, or any size via multi-PNG ZIP64 pack.`,
       "is-good",
     );
   } catch (err) {
@@ -1369,63 +1446,106 @@ $("#stego-secret-file").addEventListener("change", () => {
   updateStegoFitUI();
 });
 
-["#stego-bpc", "#stego-compress", "#stego-embed-password"].forEach((sel) =>
+["#stego-bpc", "#stego-compress", "#stego-cover-fit"].forEach((sel) =>
   $(sel).addEventListener("change", () => updateStegoFitUI()),
 );
+$("#stego-embed-password").addEventListener("input", () => updateStegoFitUI());
+
+$("#stego-pause").addEventListener("click", () => {
+  if (!stegoEmbedPauseGate) return;
+  if (stegoEmbedPauseGate.paused) {
+    stegoEmbedPauseGate.resume();
+    $("#stego-pause").textContent = "Pause";
+    $("#stego-stage").textContent = "Resumed stego encoding…";
+  } else {
+    stegoEmbedPauseGate.pause();
+    $("#stego-pause").textContent = "Resume";
+    $("#stego-stage").textContent = "Paused";
+  }
+});
+
+$("#stego-cancel").addEventListener("click", () => {
+  stegoEmbedAbort?.abort();
+  pool.terminateAll();
+  setStegoEmbedBusy(false);
+  setStatus($("#stego-embed-status"), "Stego generation cancelled.", "is-error");
+});
 
 $("#stego-embed-button").addEventListener("click", async () => {
-  if (!stegoCoverFile || !stegoSecretFile) return;
+  if (!stegoCoverFile || !stegoSecretFile || !stegoCoverInfo) return;
   const btn = $("#stego-embed-button");
-  btn.disabled = true;
   btn.classList.add("is-loading");
-  setStatus($("#stego-embed-status"), "Compressing, encrypting & scattering bits across RGB channels in Rust WASM…");
+  stegoEmbedAbort = new AbortController();
+  stegoEmbedPauseGate = new PauseGate();
+  $("#stego-pause").textContent = "Pause";
+  $("#stego-bar").style.width = "0%";
+  $("#stego-pct").textContent = "0%";
+  $("#stego-progress-sub").textContent = "";
+  setStegoEmbedBusy(true, "Preparing stego output");
+  setStatus($("#stego-embed-status"), "Encoding payload across lossless RGB LSB channels in Rust WASM…");
 
   try {
-    const password = $("#stego-embed-password").value;
-    const [coverBuf, secretBuf] = await Promise.all([stegoCoverFile.arrayBuffer(), stegoSecretFile.arrayBuffer()]);
-    const meta = {
-      name: stegoSecretFile.name || "secret.bin",
-      password,
-      compress: $("#stego-compress").value,
-      bpc: Number($("#stego-bpc").value || 0),
-      saltHex: password ? randomHex(16) : "",
-      nonceHex: randomHex(24),
-    };
-    const res = await pool.call(
+    const out = await exportStegoPackage(
+      pool,
+      stegoCoverFile,
+      stegoSecretFile,
       {
-        type: "stego-embed",
-        coverBytes: coverBuf,
-        coverMime: stegoCoverFile.type || "image/png",
-        secretBytes: secretBuf,
-        meta,
+        password: $("#stego-embed-password").value,
+        compress: $("#stego-compress").value,
+        bpc: Number($("#stego-bpc").value || 0),
+        coverFit: $("#stego-cover-fit").value,
+        coverInfo: stegoCoverInfo,
       },
-      [coverBuf, secretBuf],
-      { workerIndex: 0 },
+      {
+        signal: stegoEmbedAbort.signal,
+        pauseGate: stegoEmbedPauseGate,
+        onProgress: (p) => {
+          $("#stego-bar").style.width = `${p.percent || 0}%`;
+          $("#stego-pct").textContent = `${p.percent || 0}%`;
+          if (p.detail) $("#stego-progress-sub").textContent = p.detail;
+        },
+      },
     );
     if (disposed) return;
 
-    const pngBlob = new Blob([res.pngBytes], { type: "image/png" });
-    const stem = (stegoCoverFile.name || "cover").replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9._-]/g, "_") || "cover";
-    stegoOutputBlob = pngBlob;
-    stegoOutputName = `${stem}-hidden.png`;
-
-    setStegoPreview(pngBlob, `${res.info.bpc} BPC`);
+    stegoOutputBlob = out.blob;
+    stegoOutputName = out.fileName;
     $("#stego-output-actions").hidden = false;
     $("#stego-result-meta").hidden = false;
-    $("#stego-result-meta").textContent =
-      `Hidden ${res.info.name} (${formatSize(res.info.originalSize)}) → ${res.info.width}×${res.info.height} RGB24 PNG · ${res.info.bpc} bit/ch (${res.info.utilizationPct}% used)${res.info.compressed ? " · Zstd" : ""}${res.info.encrypted ? " · Argon2id+XChaCha20" : ""} · BLAKE3 ${res.info.fileBlake3Hex.slice(0, 12)}…`;
 
-    downloadBlob(stegoOutputBlob, stegoOutputName);
-    setStatus(
-      $("#stego-embed-status"),
-      `Hidden & exported ${stegoOutputName} (${formatSize(pngBlob.size)}). Share as lossless PNG (avoid lossy JPEG re-save).`,
-      "is-good",
-    );
+    if (out.kind === "single") {
+      setStegoPreview(out.blob, `${out.info.bpc} BPC`);
+      $("#stego-download-png").innerHTML = 'Download stego PNG <span>↓</span>';
+      $("#stego-result-meta").textContent =
+        `Hidden ${out.info.name} (${formatSize(out.info.originalSize)}) → ${out.info.width}×${out.info.height} RGB24 PNG · ${out.info.bpc} bit/ch (${out.info.utilizationPct}% used)${out.info.compressed ? " · Zstd" : ""}${out.info.encrypted ? " · Argon2id+XChaCha20" : ""} · BLAKE3 ${out.info.fileBlake3Hex.slice(0, 12)}…`;
+      downloadBlob(out.blob, out.fileName);
+      setStatus(
+        $("#stego-embed-status"),
+        `Hidden & exported ${out.fileName} (${formatSize(out.blob.size)}). Share as lossless PNG (avoid lossy JPEG re-save).`,
+        "is-good",
+      );
+    } else {
+      setStegoPreview(stegoCoverFile, `${out.totalParts} PNGs`);
+      $("#stego-download-png").innerHTML = 'Download ZIP64 pack <span>↓</span>';
+      $("#stego-result-meta").textContent =
+        `Hidden ${out.name} (${formatSize(out.originalSize)}) → ${out.totalParts.toLocaleString()} lossless ${out.width}×${out.height} PNGs in ZIP64 · ${out.bpc} bit/ch${out.compressed ? " · Zstd" : ""}${out.encrypted ? " · Argon2id+XChaCha20" : ""} · BLAKE3 ${out.fileBlake3Hex.slice(0, 12)}…`;
+      downloadBlob(out.blob, out.fileName);
+      setStatus(
+        $("#stego-embed-status"),
+        `Hidden across ${out.totalParts.toLocaleString()} PNGs in ${out.fileName} (${formatSize(out.blob.size)}).`,
+        "is-good",
+      );
+    }
   } catch (err) {
     if (disposed) return;
-    setStatus($("#stego-embed-status"), err instanceof Error ? err.message : "Stego embed failed.", "is-error");
+    if (err?.name !== "AbortError") {
+      setStatus($("#stego-embed-status"), err instanceof Error ? err.message : "Stego embed failed.", "is-error");
+    }
   } finally {
     btn.classList.remove("is-loading");
+    setStegoEmbedBusy(false);
+    stegoEmbedAbort = null;
+    stegoEmbedPauseGate = null;
     updateStegoFitUI();
   }
 });
@@ -1434,91 +1554,155 @@ $("#stego-download-png").addEventListener("click", () => {
   if (stegoOutputBlob) downloadBlob(stegoOutputBlob, stegoOutputName);
 });
 
-async function inspectStegoImage(fileOrBlob, displayName) {
-  stegoExtractSource = fileOrBlob || null;
-  stegoInspectInfo = null;
+async function inspectStegoFiles(fileList, displayLabel) {
+  const files = Array.from(fileList || []).filter(Boolean);
+  stegoInspectResult = null;
   const detBox = $("#stego-detected-box");
   const extractBtn = $("#stego-extract-button");
+  const progCard = $("#stego-extract-progress");
   detBox.hidden = true;
   extractBtn.disabled = true;
 
-  if (!fileOrBlob) {
-    $("#stego-extract-file-name").textContent = "Lossless PNG recommended";
+  if (!files.length) {
+    $("#stego-extract-file-name").textContent = "Single PNG, multi-PNG parts, or ZIP64";
+    progCard.hidden = true;
     return;
   }
-  $("#stego-extract-file-name").textContent = `${displayName || "stego.png"} (${formatSize(fileOrBlob.size)})`;
-  setStatus($("#stego-extract-status"), "Inspecting RGB LSB channels for QRDrop QST1 payload…");
-  setStegoPreview(fileOrBlob, "INSPECT");
+  const label = displayLabel || (files.length === 1 ? `${files[0].name} (${formatSize(files[0].size)})` : `${files.length} files selected`);
+  $("#stego-extract-file-name").textContent = label;
+  $("#stego-extract-bar").style.width = "0%";
+  $("#stego-extract-pct").textContent = "0%";
+  $("#stego-extract-stage").textContent = "Inspecting stego images";
+  $("#stego-extract-progress-sub").textContent = "";
+  progCard.hidden = files.length === 1 && !/\.zip$/i.test(files[0].name || "");
+  setStatus($("#stego-extract-status"), "Inspecting lossless RGB LSB channels for QRDrop QST1 / QST2 payload…");
+
+  if (files.length === 1 && !/\.zip$/i.test(files[0].name || "") && files[0].type !== "application/zip") {
+    setStegoPreview(files[0], "INSPECT");
+  }
+
+  stegoExtractAbort?.abort();
+  stegoExtractAbort = new AbortController();
 
   try {
-    const buf = await fileOrBlob.arrayBuffer();
-    const info = await pool.call(
-      { type: "stego-inspect", imageBytes: buf, imageMime: fileOrBlob.type || "image/png" },
-      [buf],
-      { workerIndex: 0 },
-    );
+    const inspected = await inspectStegoSources(pool, files, {
+      signal: stegoExtractAbort.signal,
+      onProgress: (p) => {
+        progCard.hidden = false;
+        $("#stego-extract-bar").style.width = `${p.percent || 0}%`;
+        $("#stego-extract-pct").textContent = `${p.percent || 0}%`;
+        $("#stego-extract-progress-sub").textContent = `Inspected ${p.done} / ${p.total} PNG(s)…`;
+      },
+    });
     if (disposed) return;
-    stegoInspectInfo = info;
+
+    stegoInspectResult = inspected;
+    if (inspected.previewBlob) {
+      setStegoPreview(inspected.previewBlob, inspected.kind === "pack" ? `${inspected.totalParts} PNGs` : "INSPECT");
+    }
+
+    const info = inspected.info;
     detBox.hidden = false;
-    detBox.textContent =
-      `Detected hidden file: ${info.name} (${formatSize(info.originalSize)})\n` +
-      `${info.width}×${info.height} · ${info.bpc} bit/ch${info.compressed ? " · Zstd" : ""}${info.encrypted ? " · Passphrase locked (Argon2id)" : " · Unencrypted"} · BLAKE3 ${info.fileBlake3Hex.slice(0, 12)}…`;
-    extractBtn.disabled = false;
-    setStatus(
-      $("#stego-extract-status"),
-      info.encrypted
-        ? `Found encrypted file "${info.name}". Enter passphrase and click Extract.`
-        : `Ready to extract "${info.name}" (${formatSize(info.originalSize)}).`,
-      "is-good",
-    );
+    if (inspected.kind === "single") {
+      detBox.textContent =
+        `Detected hidden file (QST1): ${info.name} (${formatSize(info.originalSize)})\n` +
+        `${info.width}×${info.height} · ${info.bpc} bit/ch${info.compressed ? " · Zstd" : ""}${info.encrypted ? " · Passphrase locked (Argon2id)" : " · Unencrypted"} · BLAKE3 ${info.fileBlake3Hex.slice(0, 12)}…`;
+      extractBtn.disabled = false;
+      setStatus(
+        $("#stego-extract-status"),
+        info.encrypted
+          ? `Found encrypted file "${info.name}". Enter passphrase and click Extract.`
+          : `Ready to extract "${info.name}" (${formatSize(info.originalSize)}).`,
+        "is-good",
+      );
+    } else {
+      const missingText = inspected.ready
+        ? "All parts present."
+        : `Missing ${inspected.missingIndices.length} part(s): #${inspected.missingIndices
+            .slice(0, 10)
+            .map((n) => n + 1)
+            .join(", ")}${inspected.missingIndices.length > 10 ? "…" : ""}`;
+      detBox.textContent =
+        `Detected QST2 stego pack: ${info.name} (${formatSize(info.originalSize)})\n` +
+        `Parts: ${inspected.foundParts}/${inspected.totalParts} (${info.width}×${info.height}, ${info.bpc} bit/ch)${info.encrypted ? " · Argon2id locked" : " · Unencrypted"} · BLAKE3 ${info.fileBlake3Hex.slice(0, 12)}…\n` +
+        missingText;
+      extractBtn.disabled = !inspected.ready;
+      setStatus(
+        $("#stego-extract-status"),
+        inspected.ready
+          ? info.encrypted
+            ? `All ${inspected.totalParts} parts loaded. Enter passphrase and click Extract.`
+            : `All ${inspected.totalParts} parts ready to rebuild "${info.name}" (${formatSize(info.originalSize)}).`
+          : `Found ${inspected.foundParts}/${inspected.totalParts} parts; provide the complete ZIP64 pack or all PNG parts.`,
+        inspected.ready ? "is-good" : "is-error",
+      );
+    }
   } catch (err) {
     if (disposed) return;
-    setStatus($("#stego-extract-status"), err instanceof Error ? err.message : "No hidden file found.", "is-error");
+    if (err?.name !== "AbortError") {
+      setStatus($("#stego-extract-status"), err instanceof Error ? err.message : "No hidden file found.", "is-error");
+    }
+  } finally {
+    progCard.hidden = true;
+    stegoExtractAbort = null;
   }
 }
 
 $("#stego-test-extract").addEventListener("click", () => {
-  if (stegoOutputBlob) void inspectStegoImage(stegoOutputBlob, stegoOutputName);
+  if (!stegoOutputBlob) return;
+  const f = new File([stegoOutputBlob], stegoOutputName, {
+    type: stegoOutputBlob.type || (stegoOutputName.endsWith(".zip") ? "application/zip" : "image/png"),
+  });
+  void inspectStegoFiles([f], `${stegoOutputName} (${formatSize(f.size)})`);
 });
 
 $("#stego-extract-pick").addEventListener("click", () => $("#stego-extract-file").click());
 $("#stego-extract-file").addEventListener("change", () => {
-  const f = $("#stego-extract-file").files?.[0];
-  if (f) void inspectStegoImage(f, f.name);
+  const files = [...($("#stego-extract-file").files || [])];
+  if (files.length) void inspectStegoFiles(files);
 });
 
 $("#stego-extract-button").addEventListener("click", async () => {
-  if (!stegoExtractSource || !stegoInspectInfo) return;
+  if (!stegoInspectResult) return;
   const btn = $("#stego-extract-button");
+  const progCard = $("#stego-extract-progress");
   btn.disabled = true;
   btn.classList.add("is-loading");
+  stegoExtractAbort = new AbortController();
+  $("#stego-extract-bar").style.width = "0%";
+  $("#stego-extract-pct").textContent = "0%";
+  $("#stego-extract-stage").textContent = "Extracting & verifying";
+  $("#stego-extract-progress-sub").textContent = "";
+  if (stegoInspectResult.kind === "pack") progCard.hidden = false;
   setStatus($("#stego-extract-status"), "Decoding, decrypting & verifying BLAKE3 in Rust WASM…");
 
   try {
-    const buf = await stegoExtractSource.arrayBuffer();
-    const res = await pool.call(
-      {
-        type: "stego-extract",
-        imageBytes: buf,
-        imageMime: stegoExtractSource.type || "image/png",
-        password: $("#stego-extract-password").value,
+    const res = await extractStegoSources(pool, stegoInspectResult, $("#stego-extract-password").value, {
+      signal: stegoExtractAbort.signal,
+      onProgress: (p) => {
+        progCard.hidden = false;
+        $("#stego-extract-bar").style.width = `${p.percent || 0}%`;
+        $("#stego-extract-pct").textContent = `${p.percent || 0}%`;
+        if (p.detail) $("#stego-extract-progress-sub").textContent = p.detail;
       },
-      [buf],
-      { workerIndex: 0 },
-    );
+    });
     if (disposed) return;
-    downloadBytes(new Uint8Array(res.bytes), res.meta.name, "application/octet-stream");
+    downloadBlob(res.file, res.name);
     setStatus(
       $("#stego-extract-status"),
-      `Extracted & BLAKE3-verified: ${res.meta.name} (${formatSize(res.meta.originalSize)} · hash ${res.meta.blake3.slice(0, 12)}…).`,
+      `Extracted & BLAKE3-verified: ${res.name} (${formatSize(res.originalSize)} · hash ${res.blake3.slice(0, 12)}…).`,
       "is-good",
     );
   } catch (err) {
     if (disposed) return;
-    setStatus($("#stego-extract-status"), err instanceof Error ? err.message : "Extraction failed.", "is-error");
+    if (err?.name !== "AbortError") {
+      setStatus($("#stego-extract-status"), err instanceof Error ? err.message : "Extraction failed.", "is-error");
+    }
   } finally {
     btn.classList.remove("is-loading");
-    btn.disabled = !stegoInspectInfo;
+    progCard.hidden = true;
+    btn.disabled = !stegoInspectResult?.ready;
+    stegoExtractAbort = null;
   }
 });
 
@@ -1530,6 +1714,8 @@ $("#stego-extract-button").addEventListener("click", async () => {
     disposed = true;
     createAbort?.abort();
     receiveAbort?.abort();
+    stegoEmbedAbort?.abort();
+    stegoExtractAbort?.abort();
     if (stegoPreviewUrl) URL.revokeObjectURL(stegoPreviewUrl);
     pool.terminateAll();
   };

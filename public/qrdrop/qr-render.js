@@ -144,20 +144,29 @@ async function deflateZlib(bytes) {
   throw new Error("CompressionStream('deflate') is unavailable in this runtime");
 }
 
-async function inflateZlib(bytes) {
+export const STEGO_MAX_PIXELS = 36_000_000;
+
+async function inflateZlib(bytes, maxBytes = 160 * 1024 * 1024) {
   if (typeof DecompressionStream !== "undefined") {
     const ds = new DecompressionStream("deflate");
     const writer = ds.writable.getWriter();
-    writer.write(bytes);
-    writer.close();
+    const writePromise = writer.write(bytes).then(() => writer.close());
     const chunks = [];
     const reader = ds.readable.getReader();
     let total = 0;
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      total += value.length;
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        total += value.length;
+        if (total > maxBytes) {
+          await reader.cancel();
+          throw new Error("PNG decompressed pixel stream exceeds safety limit");
+        }
+        chunks.push(value);
+      }
+    } finally {
+      await writePromise.catch(() => undefined);
     }
     const out = new Uint8Array(total);
     let o = 0;
@@ -234,7 +243,7 @@ function paethPredictor(a, b, c) {
  * color-profile or canvas premultiplication never corrupts LSB stego bits.
  * Returns null if the input is not a standard 8-bit RGB/RGBA PNG.
  */
-export async function decodePngToRgba(bytes) {
+export async function decodePngToRgba(bytes, { maxPixels = STEGO_MAX_PIXELS, returnNullIfTooLarge = false } = {}) {
   if (bytes.length < 33) return null;
   const sig = [137, 80, 78, 71, 13, 10, 26, 10];
   for (let i = 0; i < 8; i += 1) {
@@ -279,20 +288,26 @@ export async function decodePngToRgba(bytes) {
   }
 
   if (!width || !height || !idatTotal) return null;
+  if (width * height > maxPixels) {
+    if (returnNullIfTooLarge) return null;
+    throw new Error(`Image (${width}×${height}) exceeds ${maxPixels.toLocaleString()} pixel stego limit`);
+  }
   const bpp = colorType === 6 ? 4 : 3;
   const stride = width * bpp;
+  const expectedRaw = height * (1 + stride);
   const idat = new Uint8Array(idatTotal);
   let pos = 0;
   for (const part of idatParts) {
     idat.set(part, pos);
     pos += part.length;
   }
-  const raw = await inflateZlib(idat);
-  if (raw.length < height * (1 + stride)) return null;
+  const raw = await inflateZlib(idat, expectedRaw + 65536);
+  if (raw.length < expectedRaw) return null;
 
   const prev = new Uint8Array(stride);
   const curr = new Uint8Array(stride);
   const rgba = new Uint8Array(width * height * 4);
+  let hasTransparency = false;
 
   for (let y = 0; y < height; y += 1) {
     const rowOff = y * (1 + stride);
@@ -322,10 +337,18 @@ export async function decodePngToRgba(bytes) {
       }
     } else {
       rgba.set(curr, outRow);
+      if (!hasTransparency) {
+        for (let x = 3; x < stride; x += 4) {
+          if (curr[x] !== 255) {
+            hasTransparency = true;
+            break;
+          }
+        }
+      }
     }
     prev.set(curr);
   }
-  return { rgba, width, height };
+  return { rgba, width, height, hasTransparency };
 }
 
 /**

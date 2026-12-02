@@ -293,15 +293,8 @@ function wrap(instance) {
           ),
         );
         if (buf[0] !== 1) throw new Error(textError(buf));
-        const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-        let o = 1;
-        const jsonLen = view.getUint32(o, true);
-        o += 4;
-        const info = JSON.parse(dec.decode(buf.subarray(o, o + jsonLen)));
-        o += jsonLen;
-        const rgbaLen = view.getUint32(o, true);
-        o += 4;
-        const outRgba = buf.slice(o, o + rgbaLen);
+        const info = JSON.parse(dec.decode(buf.subarray(1)));
+        const outRgba = new Uint8Array(memory().buffer, rgbaPtr, rgba.length).slice();
         return { info, rgba: outRgba };
       } finally {
         exp.qrd_free(metaPtr, metaBytes.length);
@@ -342,6 +335,109 @@ function wrap(instance) {
         exp.qrd_free(rgbaPtr, rgba.length);
         exp.qrd_free(passPtr, passBytes.length);
       }
+    },
+    stegoPartCapacity(width, height, bpc, nameLen = 32, encrypted = false) {
+      return exp.qrd_stego_part_capacity(width, height, bpc, nameLen, encrypted ? 1 : 0);
+    },
+    stegoDeriveKey(password, saltBytes, mKib = 0, tCost = 0, pCost = 0) {
+      const pBytes = enc.encode(password || "");
+      const pPtr = alloc(pBytes);
+      const sPtr = alloc(saltBytes);
+      try {
+        const buf = take(
+          exp.qrd_stego_derive_key(pPtr, pBytes.length, sPtr, saltBytes.length, mKib, tCost, pCost),
+        );
+        if (buf[0] !== 1) throw new Error(textError(buf));
+        return new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getUint32(1, true);
+      } finally {
+        exp.qrd_free(pPtr, pBytes.length);
+        exp.qrd_free(sPtr, saltBytes.length);
+      }
+    },
+    stegoKeyFree(handle) {
+      if (handle) exp.qrd_stego_key_free(handle);
+    },
+    stegoPartEmbed(width, height, meta, rgba, sliceBytes, keyHandle = 0) {
+      const metaBytes = enc.encode(JSON.stringify(meta));
+      const metaPtr = alloc(metaBytes);
+      const rgbaPtr = alloc(rgba);
+      const slicePtr = alloc(sliceBytes);
+      try {
+        const buf = take(
+          exp.qrd_stego_part_embed(
+            width,
+            height,
+            metaPtr,
+            metaBytes.length,
+            rgbaPtr,
+            rgba.length,
+            slicePtr,
+            sliceBytes.length,
+            keyHandle || 0,
+          ),
+        );
+        if (buf[0] !== 1) throw new Error(textError(buf));
+        const info = JSON.parse(dec.decode(buf.subarray(1)));
+        const outRgba = new Uint8Array(memory().buffer, rgbaPtr, rgba.length).slice();
+        return { info, rgba: outRgba };
+      } finally {
+        exp.qrd_free(metaPtr, metaBytes.length);
+        exp.qrd_free(rgbaPtr, rgba.length);
+        exp.qrd_free(slicePtr, sliceBytes.length);
+      }
+    },
+    stegoPartExtract(width, height, rgba, keyHandle = 0, password = "") {
+      const rgbaPtr = alloc(rgba);
+      const passBytes = enc.encode(password || "");
+      const passPtr = alloc(passBytes);
+      try {
+        const buf = take(
+          exp.qrd_stego_part_extract(
+            width,
+            height,
+            rgbaPtr,
+            rgba.length,
+            keyHandle || 0,
+            passPtr,
+            passBytes.length,
+          ),
+        );
+        if (buf[0] !== 1) throw new Error(textError(buf));
+        const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+        let o = 1;
+        const jsonLen = view.getUint32(o, true);
+        o += 4;
+        const meta = JSON.parse(dec.decode(buf.subarray(o, o + jsonLen)));
+        o += jsonLen;
+        const fileLen = view.getUint32(o, true);
+        o += 4;
+        const bytes = buf.slice(o, o + fileLen);
+        return { meta, bytes };
+      } finally {
+        exp.qrd_free(rgbaPtr, rgba.length);
+        exp.qrd_free(passPtr, passBytes.length);
+      }
+    },
+    blake3New() {
+      return exp.qrd_blake3_new();
+    },
+    blake3Feed(handle, slice) {
+      const ptr = alloc(slice);
+      try {
+        if (exp.qrd_blake3_feed(handle, ptr, slice.length) !== 1) {
+          throw new Error("BLAKE3 feed failed");
+        }
+      } finally {
+        exp.qrd_free(ptr, slice.length);
+      }
+    },
+    blake3FinishHex(handle) {
+      const buf = take(exp.qrd_blake3_finish(handle));
+      if (buf[0] !== 1) throw new Error(textError(buf));
+      return [...buf.subarray(1, 33)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    },
+    blake3Free(handle) {
+      if (handle) exp.qrd_blake3_free(handle);
     },
   };
 }
