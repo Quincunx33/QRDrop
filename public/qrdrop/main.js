@@ -533,11 +533,6 @@ async function updatePlanEstimate() {
         `Low browser storage: need ~${formatSize(est.worstCaseStoredSize)} temp space, only ${formatSize(storageInfo.available)} reported free.`,
       );
     }
-    if (est.estimatedTotalShards > MAX_SHARE_ASSETS) {
-      warnLines.push(
-        `Local ZIP64 export supports all ${est.estimatedTotalShards.toLocaleString()} codes. Temporary 1-hour online links cap at ${MAX_SHARE_ASSETS.toLocaleString()} codes.`,
-      );
-    }
     const warnEl = $("#create-warning");
     if (warnLines.length) {
       warnEl.textContent = warnLines.join(" ");
@@ -559,7 +554,6 @@ function selectFile(file) {
   $("#output-actions").hidden = true;
   $("#preview-controls").hidden = true;
   $("#result-meta").hidden = true;
-  $("#share-result-box").hidden = true;
   $("#create-progress").hidden = true;
   canvas.hidden = true;
   $(".empty-mark").hidden = false;
@@ -699,7 +693,6 @@ createButton.addEventListener("click", async () => {
 
     $("#preview-controls").hidden = false;
     $("#output-actions").hidden = false;
-    $("#share-online").hidden = spec.totalShards > MAX_SHARE_ASSETS || spec.storedSize > MAX_SHARE_BYTES;
     $("#result-meta").hidden = false;
     $("#result-meta").textContent =
       `${spec.totalShards.toLocaleString()} QR codes · ${spec.dataShards.toLocaleString()} data · ${spec.parityPermille / 10}% RS parity · v${spec.qrVersion} ${spec.ecc}${spec.compressed ? " · Zstd" : ""}${spec.encrypted ? " · Argon2id+XChaCha20" : ""}`;
@@ -1429,7 +1422,6 @@ $("#stego-extract-button").addEventListener("click", async () => {
 
   void bootEngine();
   void refreshStorageAndHistory();
-  void initSharedRouteIfPresent();
 
   return () => {
     disposed = true;
