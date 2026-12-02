@@ -68,6 +68,7 @@ export function mountQrDrop(root = document.querySelector("#qrdrop-app")) {
         <div class="tabs" role="tablist" aria-label="File action">
           <button class="tab is-active" id="tab-create" type="button" role="tab" aria-selected="true" aria-controls="panel-create" data-tab="create"><span>01</span> Create codes</button>
           <button class="tab" id="tab-receive" type="button" role="tab" aria-selected="false" aria-controls="panel-receive" data-tab="receive"><span>02</span> Rebuild a file</button>
+          <button class="tab" id="tab-stego" type="button" role="tab" aria-selected="false" aria-controls="panel-stego" data-tab="stego"><span>03</span> Hide in image</button>
         </div>
       </div>
 
@@ -192,6 +193,111 @@ export function mountQrDrop(root = document.querySelector("#qrdrop-app")) {
           </aside>
         </div>
       </section>
+
+      <section class="tool-panel" id="panel-stego" role="tabpanel" aria-labelledby="tab-stego" hidden>
+        <div class="create-grid">
+          <div class="form-column">
+            <label class="field-label" for="stego-cover-file">1. Cover image (PNG, JPG, WebP)</label>
+            <input id="stego-cover-file" class="visually-hidden" type="file" accept="image/png,image/jpeg,image/webp,image/bmp,image/*">
+            <button class="dropzone" id="stego-cover-drop" type="button">
+              <span class="upload-symbol" aria-hidden="true">▣</span>
+              <span class="drop-title" id="stego-cover-name">Drop cover image or browse</span>
+              <span class="drop-help" id="stego-cover-help">Your secret file will be hidden inside its RGB pixels (saved as lossless PNG).</span>
+            </button>
+            <div class="stego-cover-row">
+              <button class="text-button" id="stego-gen-cover" type="button">Generate sample 1280×800 cover PNG</button>
+            </div>
+
+            <div class="stego-secret-block">
+              <label class="field-label" for="stego-secret-file">2. Secret file to hide</label>
+              <input id="stego-secret-file" class="visually-hidden" type="file">
+              <div class="picker-row stego-picker-row">
+                <button class="ghost-button" id="stego-secret-pick" type="button">Choose secret file…</button>
+                <span class="progress-sub stego-secret-meta" id="stego-secret-meta">No file chosen</span>
+              </div>
+            </div>
+
+            <div class="settings-row">
+              <div class="field-group">
+                <label class="field-label" for="stego-bpc">Pixel bit density</label>
+                <select id="stego-bpc">
+                  <option value="0" selected>Auto (1→2 bit/ch)</option>
+                  <option value="1">Stealth (1 bit/channel)</option>
+                  <option value="2">High capacity (2 bits/ch)</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="stego-compress">Zstd compression</label>
+                <select id="stego-compress">
+                  <option value="auto" selected>Auto (shrink if smaller)</option>
+                  <option value="off">Off (raw bytes)</option>
+                </select>
+              </div>
+            </div>
+
+            <details class="protect-details">
+              <summary><span>＋</span> Lock hidden payload (Argon2id + XChaCha20-Poly1305)</summary>
+              <div class="password-wrap">
+                <label class="field-label" for="stego-embed-password">Passphrase</label>
+                <input id="stego-embed-password" type="password" autocomplete="new-password" placeholder="Optional passphrase">
+                <p>Encrypts &amp; authenticates hidden file + filename inside Rust WASM.</p>
+              </div>
+            </details>
+
+            <div class="estimate-box" id="stego-estimate" hidden>
+              <div class="estimate-grid">
+                <span>Cover: <b id="stego-est-dims">—</b></span>
+                <span>Secret: <b id="stego-est-secret">—</b></span>
+                <span>1 bit/ch max: <b id="stego-est-cap1">—</b></span>
+                <span>2 bits/ch max: <b id="stego-est-cap2">—</b></span>
+              </div>
+              <div class="warn-banner" id="stego-warning" hidden></div>
+            </div>
+
+            <div class="action-row">
+              <button class="primary-button" id="stego-embed-button" type="button" disabled><span>Hide file in image (PNG)</span><span aria-hidden="true">↗</span></button>
+            </div>
+            <p class="status-line" id="stego-embed-status" role="status" aria-live="polite">Choose a cover image and secret file to embed locally in Rust WASM.</p>
+          </div>
+
+          <div class="preview-column">
+            <div class="preview-head">
+              <div><p class="eyebrow">PREVIEW &amp; EXTRACT</p><h3>Reveal hidden file from PNG</h3></div>
+              <span class="preview-number" id="stego-preview-badge">—</span>
+            </div>
+
+            <div class="stego-stage" id="stego-stage">
+              <div class="empty-mark" id="stego-empty-mark" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+              <p id="stego-stage-hint">Cover or stego PNG preview appears here.</p>
+              <img id="stego-preview-img" hidden alt="Steganography image preview">
+            </div>
+
+            <div class="output-actions" id="stego-output-actions" hidden>
+              <button class="secondary-button" id="stego-download-png" type="button">Download stego PNG <span>↓</span></button>
+              <button class="ghost-button" id="stego-test-extract" type="button">Load into Reveal</button>
+            </div>
+            <div class="result-meta" id="stego-result-meta" hidden></div>
+
+            <div class="stego-extract-box">
+              <label class="field-label" for="stego-extract-file">Extract hidden file from a stego PNG</label>
+              <input id="stego-extract-file" class="visually-hidden" type="file" accept="image/png,image/*">
+              <div class="picker-row stego-picker-row">
+                <button class="secondary-button" id="stego-extract-pick" type="button">Choose PNG to extract <span>＋</span></button>
+                <span class="progress-sub" id="stego-extract-file-name">Lossless PNG recommended</span>
+              </div>
+              <div class="coverage-box" id="stego-detected-box" hidden></div>
+              <div class="receive-password stego-extract-pass">
+                <label class="field-label" for="stego-extract-password">Passphrase, if encrypted</label>
+                <input id="stego-extract-password" type="password" autocomplete="current-password" placeholder="Leave blank if unencrypted">
+              </div>
+              <div class="action-row">
+                <button class="primary-button" id="stego-extract-button" type="button" disabled><span>Extract &amp; verify file</span><span aria-hidden="true">↗</span></button>
+              </div>
+              <p class="status-line" id="stego-extract-status" role="status" aria-live="polite">Select a stego PNG image to inspect for hidden files.</p>
+            </div>
+          </div>
+        </div>
+      </section>
     </section>
 
     <section class="history-panel" id="history-panel" aria-label="Saved local transfers">
@@ -255,6 +361,7 @@ function switchTab(tab) {
   });
   $("#panel-create").hidden = tab !== "create";
   $("#panel-receive").hidden = tab !== "receive";
+  $("#panel-stego").hidden = tab !== "stego";
 }
 
 root.querySelectorAll("[data-tab]").forEach((btn) =>
@@ -1096,6 +1203,325 @@ async function initSharedRouteIfPresent() {
   }
 }
 
+// ── Steganography Tab (Rust WASM QST1) ──────────────────────────────────────
+
+let stegoCoverFile = null;
+let stegoCoverInfo = null; // { width, height, cap1, cap2 }
+let stegoSecretFile = null;
+let stegoOutputBlob = null;
+let stegoOutputName = "qrdrop-stego.png";
+let stegoPreviewUrl = null;
+let stegoExtractSource = null; // File | Blob
+let stegoInspectInfo = null;
+
+function setStegoPreview(blob, badgeText) {
+  if (stegoPreviewUrl) {
+    URL.revokeObjectURL(stegoPreviewUrl);
+    stegoPreviewUrl = null;
+  }
+  const img = $("#stego-preview-img");
+  if (!blob) {
+    img.hidden = true;
+    img.removeAttribute("src");
+    $("#stego-empty-mark").hidden = false;
+    $("#stego-stage-hint").hidden = false;
+    $("#stego-preview-badge").textContent = "—";
+    return;
+  }
+  stegoPreviewUrl = URL.createObjectURL(blob);
+  img.src = stegoPreviewUrl;
+  img.hidden = false;
+  $("#stego-empty-mark").hidden = true;
+  $("#stego-stage-hint").hidden = true;
+  $("#stego-preview-badge").textContent = badgeText || "PNG";
+}
+
+function updateStegoFitUI() {
+  const estBox = $("#stego-estimate");
+  const warnEl = $("#stego-warning");
+  const btn = $("#stego-embed-button");
+  if (!stegoCoverInfo) {
+    estBox.hidden = true;
+    btn.disabled = true;
+    return;
+  }
+  estBox.hidden = false;
+  $("#stego-est-dims").textContent = `${stegoCoverInfo.width}×${stegoCoverInfo.height}`;
+  $("#stego-est-secret").textContent = stegoSecretFile ? formatSize(stegoSecretFile.size) : "—";
+  $("#stego-est-cap1").textContent = formatSize(stegoCoverInfo.cap1);
+  $("#stego-est-cap2").textContent = formatSize(stegoCoverInfo.cap2);
+
+  const bpcMode = Number($("#stego-bpc").value || 0);
+  const warnings = [];
+  if (stegoSecretFile) {
+    if (stegoSecretFile.size === 0) {
+      warnings.push("Secret file is empty.");
+    } else if (bpcMode === 1 && stegoSecretFile.size > stegoCoverInfo.cap1) {
+      warnings.push(
+        `Raw file (${formatSize(stegoSecretFile.size)}) exceeds 1 bit/ch max (${formatSize(stegoCoverInfo.cap1)}). Compression or Auto (1→2 bit/ch) may fit.`,
+      );
+    } else if (stegoSecretFile.size > stegoCoverInfo.cap2 && $("#stego-compress").value === "off") {
+      warnings.push(
+        `Uncompressed file (${formatSize(stegoSecretFile.size)}) exceeds max 2 bit/ch capacity (${formatSize(stegoCoverInfo.cap2)}).`,
+      );
+    }
+  }
+  if (warnings.length) {
+    warnEl.textContent = warnings.join(" ");
+    warnEl.hidden = false;
+  } else {
+    warnEl.hidden = true;
+  }
+  btn.disabled = !stegoCoverFile || !stegoSecretFile || stegoSecretFile.size === 0;
+}
+
+async function loadStegoCover(file) {
+  stegoCoverFile = file || null;
+  stegoCoverInfo = null;
+  stegoOutputBlob = null;
+  $("#stego-output-actions").hidden = true;
+  $("#stego-result-meta").hidden = true;
+
+  if (!file) {
+    $("#stego-cover-name").textContent = "Drop cover image or browse";
+    setStegoPreview(null);
+    updateStegoFitUI();
+    return;
+  }
+  $("#stego-cover-name").textContent = `${file.name} (${formatSize(file.size)})`;
+  setStatus($("#stego-embed-status"), "Measuring lossless RGB capacity in Rust WASM…");
+  setStegoPreview(file, "COVER");
+
+  try {
+    const buf = await file.arrayBuffer();
+    const res = await pool.call(
+      {
+        type: "stego-probe-cover",
+        coverBytes: buf,
+        coverMime: file.type || "image/png",
+        nameLen: new TextEncoder().encode(stegoSecretFile?.name || "secret.bin").length,
+        encrypted: Boolean($("#stego-embed-password").value),
+      },
+      [buf],
+      { workerIndex: 0 },
+    );
+    if (disposed) return;
+    stegoCoverInfo = res;
+    updateStegoFitUI();
+    setStatus(
+      $("#stego-embed-status"),
+      `Cover ${res.width}×${res.height} holds up to ${formatSize(res.cap1)} (1 bit/ch) or ${formatSize(res.cap2)} (2 bits/ch).`,
+      "is-good",
+    );
+  } catch (err) {
+    if (disposed) return;
+    setStatus($("#stego-embed-status"), err instanceof Error ? err.message : "Could not read cover image.", "is-error");
+    updateStegoFitUI();
+  }
+}
+
+$("#stego-cover-drop").addEventListener("click", () => $("#stego-cover-file").click());
+$("#stego-cover-file").addEventListener("change", () => void loadStegoCover($("#stego-cover-file").files?.[0]));
+const stegoCoverDrop = $("#stego-cover-drop");
+stegoCoverDrop.addEventListener("dragover", (e) => {
+  e.preventDefault();
+  stegoCoverDrop.classList.add("is-dragging");
+});
+stegoCoverDrop.addEventListener("dragleave", () => stegoCoverDrop.classList.remove("is-dragging"));
+stegoCoverDrop.addEventListener("drop", (e) => {
+  e.preventDefault();
+  stegoCoverDrop.classList.remove("is-dragging");
+  void loadStegoCover(e.dataTransfer?.files?.[0]);
+});
+
+$("#stego-gen-cover").addEventListener("click", async () => {
+  const w = 1280;
+  const h = 800;
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext("2d");
+  const grad = ctx.createLinearGradient(0, 0, w, h);
+  grad.addColorStop(0, "#14222b");
+  grad.addColorStop(0.5, "#1f3c38");
+  grad.addColorStop(1, "#2a4a2b");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+  for (let i = 0; i < 42; i += 1) {
+    ctx.beginPath();
+    ctx.strokeStyle = i % 3 === 0 ? "rgba(194,249,112,0.16)" : "rgba(231,226,214,0.09)";
+    ctx.lineWidth = (i % 4) + 1;
+    ctx.arc(w * (0.2 + ((i * 19) % 70) / 100), h * (0.15 + ((i * 23) % 75) / 100), 40 + i * 11, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  const blob = await new Promise((resolve) => c.toBlob(resolve, "image/png"));
+  if (!blob) return;
+  const coverFile = new File([blob], "qrdrop-cover-1280x800.png", { type: "image/png" });
+  await loadStegoCover(coverFile);
+});
+
+$("#stego-secret-pick").addEventListener("click", () => $("#stego-secret-file").click());
+$("#stego-secret-file").addEventListener("change", () => {
+  stegoSecretFile = $("#stego-secret-file").files?.[0] || null;
+  $("#stego-secret-meta").textContent = stegoSecretFile
+    ? `${stegoSecretFile.name} (${formatSize(stegoSecretFile.size)})`
+    : "No file chosen";
+  updateStegoFitUI();
+});
+
+["#stego-bpc", "#stego-compress", "#stego-embed-password"].forEach((sel) =>
+  $(sel).addEventListener("change", () => updateStegoFitUI()),
+);
+
+$("#stego-embed-button").addEventListener("click", async () => {
+  if (!stegoCoverFile || !stegoSecretFile) return;
+  const btn = $("#stego-embed-button");
+  btn.disabled = true;
+  btn.classList.add("is-loading");
+  setStatus($("#stego-embed-status"), "Compressing, encrypting & scattering bits across RGB channels in Rust WASM…");
+
+  try {
+    const password = $("#stego-embed-password").value;
+    const [coverBuf, secretBuf] = await Promise.all([stegoCoverFile.arrayBuffer(), stegoSecretFile.arrayBuffer()]);
+    const meta = {
+      name: stegoSecretFile.name || "secret.bin",
+      password,
+      compress: $("#stego-compress").value,
+      bpc: Number($("#stego-bpc").value || 0),
+      saltHex: password ? randomHex(16) : "",
+      nonceHex: randomHex(24),
+    };
+    const res = await pool.call(
+      {
+        type: "stego-embed",
+        coverBytes: coverBuf,
+        coverMime: stegoCoverFile.type || "image/png",
+        secretBytes: secretBuf,
+        meta,
+      },
+      [coverBuf, secretBuf],
+      { workerIndex: 0 },
+    );
+    if (disposed) return;
+
+    const pngBlob = new Blob([res.pngBytes], { type: "image/png" });
+    const stem = (stegoCoverFile.name || "cover").replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9._-]/g, "_") || "cover";
+    stegoOutputBlob = pngBlob;
+    stegoOutputName = `${stem}-hidden.png`;
+
+    setStegoPreview(pngBlob, `${res.info.bpc} BPC`);
+    $("#stego-output-actions").hidden = false;
+    $("#stego-result-meta").hidden = false;
+    $("#stego-result-meta").textContent =
+      `Hidden ${res.info.name} (${formatSize(res.info.originalSize)}) → ${res.info.width}×${res.info.height} RGB24 PNG · ${res.info.bpc} bit/ch (${res.info.utilizationPct}% used)${res.info.compressed ? " · Zstd" : ""}${res.info.encrypted ? " · Argon2id+XChaCha20" : ""} · BLAKE3 ${res.info.fileBlake3Hex.slice(0, 12)}…`;
+
+    downloadBlob(stegoOutputBlob, stegoOutputName);
+    setStatus(
+      $("#stego-embed-status"),
+      `Hidden & exported ${stegoOutputName} (${formatSize(pngBlob.size)}). Share as lossless PNG (avoid lossy JPEG re-save).`,
+      "is-good",
+    );
+  } catch (err) {
+    if (disposed) return;
+    setStatus($("#stego-embed-status"), err instanceof Error ? err.message : "Stego embed failed.", "is-error");
+  } finally {
+    btn.classList.remove("is-loading");
+    updateStegoFitUI();
+  }
+});
+
+$("#stego-download-png").addEventListener("click", () => {
+  if (stegoOutputBlob) downloadBlob(stegoOutputBlob, stegoOutputName);
+});
+
+async function inspectStegoImage(fileOrBlob, displayName) {
+  stegoExtractSource = fileOrBlob || null;
+  stegoInspectInfo = null;
+  const detBox = $("#stego-detected-box");
+  const extractBtn = $("#stego-extract-button");
+  detBox.hidden = true;
+  extractBtn.disabled = true;
+
+  if (!fileOrBlob) {
+    $("#stego-extract-file-name").textContent = "Lossless PNG recommended";
+    return;
+  }
+  $("#stego-extract-file-name").textContent = `${displayName || "stego.png"} (${formatSize(fileOrBlob.size)})`;
+  setStatus($("#stego-extract-status"), "Inspecting RGB LSB channels for QRDrop QST1 payload…");
+  setStegoPreview(fileOrBlob, "INSPECT");
+
+  try {
+    const buf = await fileOrBlob.arrayBuffer();
+    const info = await pool.call(
+      { type: "stego-inspect", imageBytes: buf, imageMime: fileOrBlob.type || "image/png" },
+      [buf],
+      { workerIndex: 0 },
+    );
+    if (disposed) return;
+    stegoInspectInfo = info;
+    detBox.hidden = false;
+    detBox.textContent =
+      `Detected hidden file: ${info.name} (${formatSize(info.originalSize)})\n` +
+      `${info.width}×${info.height} · ${info.bpc} bit/ch${info.compressed ? " · Zstd" : ""}${info.encrypted ? " · Passphrase locked (Argon2id)" : " · Unencrypted"} · BLAKE3 ${info.fileBlake3Hex.slice(0, 12)}…`;
+    extractBtn.disabled = false;
+    setStatus(
+      $("#stego-extract-status"),
+      info.encrypted
+        ? `Found encrypted file "${info.name}". Enter passphrase and click Extract.`
+        : `Ready to extract "${info.name}" (${formatSize(info.originalSize)}).`,
+      "is-good",
+    );
+  } catch (err) {
+    if (disposed) return;
+    setStatus($("#stego-extract-status"), err instanceof Error ? err.message : "No hidden file found.", "is-error");
+  }
+}
+
+$("#stego-test-extract").addEventListener("click", () => {
+  if (stegoOutputBlob) void inspectStegoImage(stegoOutputBlob, stegoOutputName);
+});
+
+$("#stego-extract-pick").addEventListener("click", () => $("#stego-extract-file").click());
+$("#stego-extract-file").addEventListener("change", () => {
+  const f = $("#stego-extract-file").files?.[0];
+  if (f) void inspectStegoImage(f, f.name);
+});
+
+$("#stego-extract-button").addEventListener("click", async () => {
+  if (!stegoExtractSource || !stegoInspectInfo) return;
+  const btn = $("#stego-extract-button");
+  btn.disabled = true;
+  btn.classList.add("is-loading");
+  setStatus($("#stego-extract-status"), "Decoding, decrypting & verifying BLAKE3 in Rust WASM…");
+
+  try {
+    const buf = await stegoExtractSource.arrayBuffer();
+    const res = await pool.call(
+      {
+        type: "stego-extract",
+        imageBytes: buf,
+        imageMime: stegoExtractSource.type || "image/png",
+        password: $("#stego-extract-password").value,
+      },
+      [buf],
+      { workerIndex: 0 },
+    );
+    if (disposed) return;
+    downloadBytes(new Uint8Array(res.bytes), res.meta.name, "application/octet-stream");
+    setStatus(
+      $("#stego-extract-status"),
+      `Extracted & BLAKE3-verified: ${res.meta.name} (${formatSize(res.meta.originalSize)} · hash ${res.meta.blake3.slice(0, 12)}…).`,
+      "is-good",
+    );
+  } catch (err) {
+    if (disposed) return;
+    setStatus($("#stego-extract-status"), err instanceof Error ? err.message : "Extraction failed.", "is-error");
+  } finally {
+    btn.classList.remove("is-loading");
+    btn.disabled = !stegoInspectInfo;
+  }
+});
+
   void bootEngine();
   void refreshStorageAndHistory();
   void initSharedRouteIfPresent();
@@ -1104,6 +1530,7 @@ async function initSharedRouteIfPresent() {
     disposed = true;
     createAbort?.abort();
     receiveAbort?.abort();
+    if (stegoPreviewUrl) URL.revokeObjectURL(stegoPreviewUrl);
     pool.terminateAll();
   };
 }

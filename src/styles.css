@@ -262,6 +262,8 @@ button {
   background: transparent;
   color: #8e9991;
   font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .tab span {
   font: 9px var(--mono);
@@ -744,6 +746,58 @@ input:focus {
   margin-top: 18px;
   max-width: 340px;
 }
+.stego-cover-row {
+  margin-top: 4px;
+}
+.stego-secret-block {
+  margin-top: 14px;
+}
+.stego-picker-row {
+  margin-top: 0;
+  align-items: center;
+}
+.stego-secret-meta {
+  margin-top: 0;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stego-stage {
+  position: relative;
+  display: flex;
+  min-height: 210px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 16px;
+  padding: 12px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: #12181a;
+  color: var(--muted);
+}
+.stego-stage > p {
+  margin: 0;
+  font: 10px var(--mono);
+  text-align: center;
+}
+.stego-stage img {
+  max-width: 100%;
+  max-height: 220px;
+  object-fit: contain;
+  display: block;
+}
+.stego-extract-box {
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+.stego-extract-pass {
+  margin-top: 14px;
+  max-width: 100%;
+}
 .receive-aside {
   align-self: start;
   padding: 19px;
@@ -958,7 +1012,8 @@ input:focus {
     font-size: 19px;
   }
   .tab {
-    gap: 6px;
+    gap: 5px;
+    padding: 9px 6px;
     font-size: 10px;
   }
   .form-column {

@@ -6,7 +6,9 @@
 //! The FFI blobs exchanged with JavaScript are little-endian and documented
 //! on each exported function.
 
+pub mod stego;
 pub mod v2;
+pub use stego::*;
 pub use v2::*;
 
 use chacha20poly1305::aead::{Aead, KeyInit};
@@ -1541,6 +1543,112 @@ pub extern "C" fn qrd_v2_dec_finish(handle: u32) -> u64 {
 #[no_mangle]
 pub extern "C" fn qrd_v2_dec_free(handle: u32) {
     remove_decoder(handle);
+}
+
+#[no_mangle]
+pub extern "C" fn qrd_stego_capacity(
+    width: u32,
+    height: u32,
+    bpc: u32,
+    name_len: u32,
+    encrypted: u32,
+) -> u32 {
+    stego_max_file_bytes(width, height, bpc as u8, name_len as usize, encrypted != 0)
+        .unwrap_or(0)
+        .min(u32::MAX as usize) as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn qrd_stego_embed(
+    width: u32,
+    height: u32,
+    meta_ptr: *const u8,
+    meta_len: u32,
+    rgba_ptr: *const u8,
+    rgba_len: u32,
+    file_ptr: *const u8,
+    file_len: u32,
+) -> u64 {
+    let result: Result<Vec<u8>, String> = (|| {
+        let meta = view(meta_ptr, meta_len)?;
+        let meta_str = std::str::from_utf8(meta).map_err(|_| "stego options not UTF-8".to_string())?;
+        let rgba_in = view(rgba_ptr, rgba_len)?;
+        let file = view(file_ptr, file_len)?;
+        let mut rgba = rgba_in.to_vec();
+        let info = stego_embed_rgba(&mut rgba, width, height, meta_str, file)?;
+        let json = serde_json::to_vec(&info).map_err(|e| e.to_string())?;
+        let mut out = Vec::with_capacity(1 + 4 + json.len() + 4 + rgba.len());
+        out.push(1);
+        out.extend_from_slice(&le_u32(json.len() as u32));
+        out.extend_from_slice(&json);
+        out.extend_from_slice(&le_u32(rgba.len() as u32));
+        out.extend_from_slice(&rgba);
+        Ok(out)
+    })();
+    match result {
+        Ok(bytes) => finish(bytes),
+        Err(e) => fail(&e),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn qrd_stego_inspect(
+    width: u32,
+    height: u32,
+    rgba_ptr: *const u8,
+    rgba_len: u32,
+) -> u64 {
+    let result: Result<Vec<u8>, String> = (|| {
+        let rgba = view(rgba_ptr, rgba_len)?;
+        let info = stego_inspect_rgba(rgba, width, height)?;
+        let json = serde_json::to_vec(&info).map_err(|e| e.to_string())?;
+        let mut out = Vec::with_capacity(1 + json.len());
+        out.push(1);
+        out.extend_from_slice(&json);
+        Ok(out)
+    })();
+    match result {
+        Ok(bytes) => finish(bytes),
+        Err(e) => fail(&e),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn qrd_stego_extract(
+    width: u32,
+    height: u32,
+    rgba_ptr: *const u8,
+    rgba_len: u32,
+    pass_ptr: *const u8,
+    pass_len: u32,
+) -> u64 {
+    let result: Result<Vec<u8>, String> = (|| {
+        let rgba = view(rgba_ptr, rgba_len)?;
+        let pass = view(pass_ptr, pass_len)?;
+        let password =
+            std::str::from_utf8(pass).map_err(|_| "passphrase is not UTF-8".to_string())?;
+        let res = stego_extract_rgba(rgba, width, height, password)?;
+        let meta = serde_json::json!({
+            "name": res.name,
+            "originalSize": res.bytes.len(),
+            "compressed": res.compressed,
+            "encrypted": res.encrypted,
+            "bpc": res.bpc,
+            "blake3": hex32(&res.blake3),
+        });
+        let json = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
+        let mut out = Vec::with_capacity(1 + 4 + json.len() + 4 + res.bytes.len());
+        out.push(1);
+        out.extend_from_slice(&le_u32(json.len() as u32));
+        out.extend_from_slice(&json);
+        out.extend_from_slice(&le_u32(res.bytes.len() as u32));
+        out.extend_from_slice(&res.bytes);
+        Ok(out)
+    })();
+    match result {
+        Ok(bytes) => finish(bytes),
+        Err(e) => fail(&e),
+    }
 }
 
 #[no_mangle]

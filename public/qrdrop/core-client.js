@@ -271,6 +271,78 @@ function wrap(instance) {
         exp.qrd_free(ptr, gray.length);
       }
     },
+    stegoCapacity(width, height, bpc, nameLen = 32, encrypted = false) {
+      return exp.qrd_stego_capacity(width, height, bpc, nameLen, encrypted ? 1 : 0);
+    },
+    stegoEmbed(width, height, meta, rgba, fileBytes) {
+      const metaBytes = enc.encode(JSON.stringify(meta));
+      const metaPtr = alloc(metaBytes);
+      const rgbaPtr = alloc(rgba);
+      const filePtr = alloc(fileBytes);
+      try {
+        const buf = take(
+          exp.qrd_stego_embed(
+            width,
+            height,
+            metaPtr,
+            metaBytes.length,
+            rgbaPtr,
+            rgba.length,
+            filePtr,
+            fileBytes.length,
+          ),
+        );
+        if (buf[0] !== 1) throw new Error(textError(buf));
+        const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+        let o = 1;
+        const jsonLen = view.getUint32(o, true);
+        o += 4;
+        const info = JSON.parse(dec.decode(buf.subarray(o, o + jsonLen)));
+        o += jsonLen;
+        const rgbaLen = view.getUint32(o, true);
+        o += 4;
+        const outRgba = buf.slice(o, o + rgbaLen);
+        return { info, rgba: outRgba };
+      } finally {
+        exp.qrd_free(metaPtr, metaBytes.length);
+        exp.qrd_free(rgbaPtr, rgba.length);
+        exp.qrd_free(filePtr, fileBytes.length);
+      }
+    },
+    stegoInspect(width, height, rgba) {
+      const rgbaPtr = alloc(rgba);
+      try {
+        const buf = take(exp.qrd_stego_inspect(width, height, rgbaPtr, rgba.length));
+        if (buf[0] !== 1) throw new Error(textError(buf));
+        return JSON.parse(dec.decode(buf.subarray(1)));
+      } finally {
+        exp.qrd_free(rgbaPtr, rgba.length);
+      }
+    },
+    stegoExtract(width, height, rgba, password = "") {
+      const rgbaPtr = alloc(rgba);
+      const passBytes = enc.encode(password || "");
+      const passPtr = alloc(passBytes);
+      try {
+        const buf = take(
+          exp.qrd_stego_extract(width, height, rgbaPtr, rgba.length, passPtr, passBytes.length),
+        );
+        if (buf[0] !== 1) throw new Error(textError(buf));
+        const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+        let o = 1;
+        const jsonLen = view.getUint32(o, true);
+        o += 4;
+        const meta = JSON.parse(dec.decode(buf.subarray(o, o + jsonLen)));
+        o += jsonLen;
+        const fileLen = view.getUint32(o, true);
+        o += 4;
+        const bytes = buf.slice(o, o + fileLen);
+        return { meta, bytes };
+      } finally {
+        exp.qrd_free(rgbaPtr, rgba.length);
+        exp.qrd_free(passPtr, passBytes.length);
+      }
+    },
   };
 }
 

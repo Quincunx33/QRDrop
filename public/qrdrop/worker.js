@@ -10,8 +10,50 @@
  */
 
 import { loadCore } from "./core-client.js";
-import { bitmapToGrayPixels, bitmapToPng1Bit, bitmapToSvg, safeSvgToGray } from "./qr-render.js";
+import {
+  bitmapToGrayPixels,
+  bitmapToPng1Bit,
+  bitmapToSvg,
+  decodePngToRgba,
+  rgbaToRgb24Png,
+  safeSvgToGray,
+} from "./qr-render.js";
 import { loadChunksRange, openTempReader, openTempWriter } from "./storage.js";
+
+async function decodeImageToRgba(rawBytes, mime) {
+  const raw = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
+  const exactPng = await decodePngToRgba(raw).catch(() => null);
+  if (exactPng) return exactPng;
+
+  if (typeof createImageBitmap !== "function") {
+    throw new Error("createImageBitmap unavailable in worker");
+  }
+  const blob = new Blob([raw], { type: mime || "image/png" });
+  const bmp = await createImageBitmap(blob, {
+    premultiplyAlpha: "none",
+    colorSpaceConversion: "none",
+  });
+  try {
+    const w = bmp.width;
+    const h = bmp.height;
+    let canvas;
+    if (typeof OffscreenCanvas !== "undefined") {
+      canvas = new OffscreenCanvas(w, h);
+    } else {
+      throw new Error("OffscreenCanvas unavailable in worker");
+    }
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(bmp, 0, 0, w, h);
+    const data = ctx.getImageData(0, 0, w, h).data;
+    return {
+      rgba: new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice(),
+      width: w,
+      height: h,
+    };
+  } finally {
+    bmp.close();
+  }
+}
 
 const SLICE_BYTES = 256 * 1024;
 const textEnc = new TextEncoder();
@@ -286,6 +328,58 @@ self.onmessage = async (event) => {
         } else {
           self.postMessage({ id: msg.id, ok: true, result: res });
         }
+        return;
+      }
+
+      case "stego-probe-cover": {
+        const { coverBytes, coverMime, nameLen, encrypted } = msg;
+        const img = await decodeImageToRgba(coverBytes, coverMime);
+        const cap1 = core.stegoCapacity(img.width, img.height, 1, nameLen || 32, Boolean(encrypted));
+        const cap2 = core.stegoCapacity(img.width, img.height, 2, nameLen || 32, Boolean(encrypted));
+        self.postMessage({
+          id: msg.id,
+          ok: true,
+          result: { width: img.width, height: img.height, cap1, cap2 },
+        });
+        return;
+      }
+
+      case "stego-embed": {
+        const { coverBytes, coverMime, secretBytes, meta } = msg;
+        const img = await decodeImageToRgba(coverBytes, coverMime);
+        const embedded = core.stegoEmbed(img.width, img.height, meta, img.rgba, new Uint8Array(secretBytes));
+        const png = await rgbaToRgb24Png(embedded.rgba, img.width, img.height);
+        self.postMessage(
+          {
+            id: msg.id,
+            ok: true,
+            result: { info: embedded.info, pngBytes: png.buffer },
+          },
+          [png.buffer],
+        );
+        return;
+      }
+
+      case "stego-inspect": {
+        const { imageBytes, imageMime } = msg;
+        const img = await decodeImageToRgba(imageBytes, imageMime);
+        const info = core.stegoInspect(img.width, img.height, img.rgba);
+        self.postMessage({ id: msg.id, ok: true, result: info });
+        return;
+      }
+
+      case "stego-extract": {
+        const { imageBytes, imageMime, password } = msg;
+        const img = await decodeImageToRgba(imageBytes, imageMime);
+        const extracted = core.stegoExtract(img.width, img.height, img.rgba, password || "");
+        self.postMessage(
+          {
+            id: msg.id,
+            ok: true,
+            result: { meta: extracted.meta, bytes: extracted.bytes.buffer },
+          },
+          [extracted.bytes.buffer],
+        );
         return;
       }
 

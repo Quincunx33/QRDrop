@@ -182,7 +182,55 @@ async function run() {
     assert.equal(sha256(readFileSync(out3Path)), sha256(raw3));
     console.log("[E2E] 1-hour online share (/s/:token) view + bundle import SHA-256 matched!");
 
-    // Test 4: Mobile viewport layout responsiveness (zero horizontal overflow)
+    // Test 4: Rust/WASM Image Steganography (cover PNG + encrypted embed + inspect + wrong passphrase + extract)
+    await page.click("#tab-stego");
+    await page.click("#stego-gen-cover");
+    await page.waitForSelector("#stego-estimate:not([hidden])", { timeout: 15_000 });
+
+    const secretStego = Buffer.from("QRDrop Steganography Hidden Payload Verification\n".repeat(420));
+    const secretStegoPath = join(workDir, "hidden-doc.txt");
+    writeFileSync(secretStegoPath, secretStego);
+    await page.setInputFiles("#stego-secret-file", secretStegoPath);
+    await page.click("#panel-stego .protect-details summary");
+    await page.fill("#stego-embed-password", "stego-secret-pass");
+
+    const [stegoPngDl] = await Promise.all([
+      page.waitForEvent("download", { timeout: 25_000 }),
+      page.click("#stego-embed-button"),
+    ]);
+    const stegoPngPath = join(workDir, "stego-out.png");
+    await stegoPngDl.saveAs(stegoPngPath);
+    await page.waitForSelector("#stego-output-actions:not([hidden])");
+
+    // Inspect & extract on a fresh reload to prove the exported PNG is 100% self-contained
+    await page.reload({ waitUntil: "networkidle" });
+    await page.waitForFunction(() => document.querySelector("#engine-state")?.textContent?.includes("ready"));
+    await page.click("#tab-stego");
+    await page.setInputFiles("#stego-extract-file", stegoPngPath);
+    await page.waitForSelector("#stego-detected-box:not([hidden])", { timeout: 15_000 });
+    await page.waitForFunction(() => !document.querySelector("#stego-extract-button")?.hasAttribute("disabled"));
+
+    // Wrong passphrase must reject cleanly
+    await page.fill("#stego-extract-password", "wrong-passphrase");
+    await page.click("#stego-extract-button");
+    await page.waitForFunction(
+      () => document.querySelector("#stego-extract-status")?.classList.contains("is-error"),
+      null,
+      { timeout: 15_000 },
+    );
+
+    // Correct passphrase extracts exact original bytes
+    await page.fill("#stego-extract-password", "stego-secret-pass");
+    const [extractedDl] = await Promise.all([
+      page.waitForEvent("download", { timeout: 20_000 }),
+      page.click("#stego-extract-button"),
+    ]);
+    const outStegoPath = join(workDir, "extracted-doc.txt");
+    await extractedDl.saveAs(outStegoPath);
+    assert.equal(sha256(readFileSync(outStegoPath)), sha256(secretStego));
+    console.log("[E2E] Rust/WASM Image Steganography encrypted PNG roundtrip SHA-256 matched!");
+
+    // Test 5: Mobile viewport layout responsiveness (zero horizontal overflow)
     await page.setViewportSize({ width: 390, height: 844 });
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
     assert.equal(overflow, false, "Mobile viewport has horizontal overflow");

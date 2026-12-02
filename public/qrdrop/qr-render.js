@@ -144,6 +144,190 @@ async function deflateZlib(bytes) {
   throw new Error("CompressionStream('deflate') is unavailable in this runtime");
 }
 
+async function inflateZlib(bytes) {
+  if (typeof DecompressionStream !== "undefined") {
+    const ds = new DecompressionStream("deflate");
+    const writer = ds.writable.getWriter();
+    writer.write(bytes);
+    writer.close();
+    const chunks = [];
+    const reader = ds.readable.getReader();
+    let total = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      total += value.length;
+    }
+    const out = new Uint8Array(total);
+    let o = 0;
+    for (const c of chunks) {
+      out.set(c, o);
+      o += c.length;
+    }
+    return out;
+  }
+  throw new Error("DecompressionStream('deflate') is unavailable in this runtime");
+}
+
+/**
+ * Encodes RGBA pixels into a strictly lossless 8-bit RGB24 PNG (no alpha,
+ * no ICC/gamma chunks) so LSB steganography bits are preserved bit-for-bit.
+ */
+export async function rgbaToRgb24Png(rgba, width, height) {
+  const stride = width * 3;
+  const raw = new Uint8Array(height * (1 + stride));
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = y * (1 + stride);
+    raw[rowStart] = 1; // Sub filter
+    const pxRow = y * width * 4;
+    for (let x = 0; x < width; x += 1) {
+      const s = pxRow + x * 4;
+      const d = rowStart + 1 + x * 3;
+      if (x === 0) {
+        raw[d] = rgba[s];
+        raw[d + 1] = rgba[s + 1];
+        raw[d + 2] = rgba[s + 2];
+      } else {
+        raw[d] = (rgba[s] - rgba[s - 4]) & 0xff;
+        raw[d + 1] = (rgba[s + 1] - rgba[s - 3]) & 0xff;
+        raw[d + 2] = (rgba[s + 2] - rgba[s - 2]) & 0xff;
+      }
+    }
+  }
+  const idat = await deflateZlib(raw);
+  const ihdr = new Uint8Array(13);
+  const iv = new DataView(ihdr.buffer);
+  iv.setUint32(0, width, false);
+  iv.setUint32(4, height, false);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  const c1 = pngChunk("IHDR", ihdr);
+  const c2 = pngChunk("IDAT", idat);
+  const c3 = pngChunk("IEND", new Uint8Array(0));
+  const out = new Uint8Array(sig.length + c1.length + c2.length + c3.length);
+  let o = 0;
+  for (const part of [sig, c1, c2, c3]) {
+    out.set(part, o);
+    o += part.length;
+  }
+  return out;
+}
+
+function paethPredictor(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+/**
+ * Bit-exact decoder for non-interlaced 8-bit RGB or RGBA PNG files so browser
+ * color-profile or canvas premultiplication never corrupts LSB stego bits.
+ * Returns null if the input is not a standard 8-bit RGB/RGBA PNG.
+ */
+export async function decodePngToRgba(bytes) {
+  if (bytes.length < 33) return null;
+  const sig = [137, 80, 78, 71, 13, 10, 26, 10];
+  for (let i = 0; i < 8; i += 1) {
+    if (bytes[i] !== sig[i]) return null;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let o = 8;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  let interlace = 0;
+  const idatParts = [];
+  let idatTotal = 0;
+
+  while (o + 12 <= bytes.length) {
+    const len = view.getUint32(o, false);
+    const type = String.fromCharCode(bytes[o + 4], bytes[o + 5], bytes[o + 6], bytes[o + 7]);
+    const dataStart = o + 8;
+    const dataEnd = dataStart + len;
+    if (dataEnd + 4 > bytes.length) return null;
+    if (type === "IHDR") {
+      if (len !== 13) return null;
+      width = view.getUint32(dataStart, false);
+      height = view.getUint32(dataStart + 4, false);
+      bitDepth = bytes[dataStart + 8];
+      colorType = bytes[dataStart + 9];
+      const compression = bytes[dataStart + 10];
+      const filter = bytes[dataStart + 11];
+      interlace = bytes[dataStart + 12];
+      if (bitDepth !== 8 || compression !== 0 || filter !== 0 || interlace !== 0 || (colorType !== 2 && colorType !== 6)) {
+        return null;
+      }
+    } else if (type === "IDAT") {
+      const part = bytes.subarray(dataStart, dataEnd);
+      idatParts.push(part);
+      idatTotal += part.length;
+    } else if (type === "IEND") {
+      break;
+    }
+    o = dataEnd + 4;
+  }
+
+  if (!width || !height || !idatTotal) return null;
+  const bpp = colorType === 6 ? 4 : 3;
+  const stride = width * bpp;
+  const idat = new Uint8Array(idatTotal);
+  let pos = 0;
+  for (const part of idatParts) {
+    idat.set(part, pos);
+    pos += part.length;
+  }
+  const raw = await inflateZlib(idat);
+  if (raw.length < height * (1 + stride)) return null;
+
+  const prev = new Uint8Array(stride);
+  const curr = new Uint8Array(stride);
+  const rgba = new Uint8Array(width * height * 4);
+
+  for (let y = 0; y < height; y += 1) {
+    const rowOff = y * (1 + stride);
+    const filterType = raw[rowOff];
+    for (let i = 0; i < stride; i += 1) {
+      const x = raw[rowOff + 1 + i];
+      const a = i >= bpp ? curr[i - bpp] : 0;
+      const b = prev[i];
+      const c = i >= bpp ? prev[i - bpp] : 0;
+      let val = x;
+      if (filterType === 1) val = (x + a) & 0xff;
+      else if (filterType === 2) val = (x + b) & 0xff;
+      else if (filterType === 3) val = (x + ((a + b) >> 1)) & 0xff;
+      else if (filterType === 4) val = (x + paethPredictor(a, b, c)) & 0xff;
+      else if (filterType !== 0) return null;
+      curr[i] = val;
+    }
+    const outRow = y * width * 4;
+    if (bpp === 3) {
+      for (let x = 0; x < width; x += 1) {
+        const s = x * 3;
+        const d = outRow + x * 4;
+        rgba[d] = curr[s];
+        rgba[d + 1] = curr[s + 1];
+        rgba[d + 2] = curr[s + 2];
+        rgba[d + 3] = 255;
+      }
+    } else {
+      rgba.set(curr, outRow);
+    }
+    prev.set(curr);
+  }
+  return { rgba, width, height };
+}
+
 /**
  * Safe deterministic parser/rasterizer for QR SVG images generated by QRDrop or
  * standard <path>/<rect> QR SVGs. Never executes scripts or loads external URLs,
