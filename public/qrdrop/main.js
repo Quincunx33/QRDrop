@@ -25,8 +25,6 @@ import {
 } from "./storage.js";
 
 const MAX_OFFLINE_BYTES = 4 * 1024 * 1024 * 1024;
-const MAX_SHARE_ASSETS = 2000;
-const MAX_SHARE_BYTES = 128 * 1024 * 1024;
 
 export function mountQrDrop(root = document.querySelector("#qrdrop-app")) {
   if (!root) throw new Error("QRDrop mount point is missing.");
@@ -46,22 +44,6 @@ export function mountQrDrop(root = document.querySelector("#qrdrop-app")) {
         <p class="hero-text">Offline QR transfer &amp; lossless image steganography.</p>
       </div>
       <div class="hero-stamp" aria-hidden="true"><div class="stamp-grid"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><span>LOCAL<br>FIRST</span></div>
-    </section>
-
-    <section class="shared-view-panel" id="shared-view-panel" hidden aria-label="Temporary shared QR bundle">
-      <div class="shared-head">
-        <div>
-          <p class="eyebrow">1-HOUR SHARE</p>
-          <h2 id="shared-title">Loading share…</h2>
-          <p class="result-meta" id="shared-meta"></p>
-        </div>
-        <div class="output-actions">
-          <a class="secondary-button" id="shared-download-bundle" href="#" download>Download ZIP <span>↓</span></a>
-          <button class="ghost-button" id="shared-import-rebuild" type="button">Rebuild</button>
-        </div>
-      </div>
-      <p class="status-line" id="shared-status" role="status" aria-live="polite"></p>
-      <div class="shared-assets-grid" id="shared-assets-grid"></div>
     </section>
 
     <section class="workbench" aria-label="QRDrop file tools">
@@ -135,17 +117,7 @@ export function mountQrDrop(root = document.querySelector("#qrdrop-app")) {
             </div>
             <div class="output-actions" id="output-actions" hidden>
               <button class="secondary-button" id="download-zip" type="button">Export ZIP64 <span>↓</span></button>
-              <button class="ghost-button" id="share-online" type="button">Share 1h link</button>
               <button class="text-button" id="download-single" type="button">Download code</button>
-            </div>
-            <div class="share-box" id="share-result-box" hidden>
-              <div>1-hour share link:</div>
-              <div class="share-link-row">
-                <input id="share-link-input" type="text" readonly aria-label="Share URL">
-                <button class="ghost-button" id="copy-share-link" type="button">Copy</button>
-                <a class="ghost-button" id="open-share-link" href="#">Open</a>
-              </div>
-              <div class="progress-sub" id="share-link-meta"></div>
             </div>
             <div class="result-meta" id="result-meta" hidden></div>
           </div>
@@ -827,178 +799,6 @@ $("#download-single").addEventListener("click", async () => {
   }
 });
 
-// ── Explicit Temporary 1-Hour Online Share Upload ────────────────────────────
-
-$("#share-online").addEventListener("click", async () => {
-  if (!prepared?.spec) return;
-  const spec = prepared.spec;
-  if (spec.totalShards > MAX_SHARE_ASSETS || spec.storedSize > MAX_SHARE_BYTES) {
-    setStatus(
-      createStatus,
-      `Online temporary shares cap at ${MAX_SHARE_ASSETS} codes / 128 MB. Use local ZIP64 export for larger transfers.`,
-      "is-error",
-    );
-    return;
-  }
-
-  const shareBtn = $("#share-online");
-  shareBtn.disabled = true;
-  setCreateBusy(true, "Uploading 1-hour temporary online share");
-  setStatus(createStatus, "Rendering PNG codes and uploading to temporary 1-hour share…");
-
-  try {
-    const reader = await openTempReader(prepared.streamKey);
-    const enc = new TextEncoder();
-    const manifest = {
-      format: "qrdrop-archive",
-      protocolVersion: 2,
-      transferId: spec.transferIdHex,
-      fileName: spec.name,
-      originalSize: spec.originalSize,
-      storedSize: spec.storedSize,
-      dataShards: spec.dataShards,
-      totalShards: spec.totalShards,
-      encrypted: spec.encrypted,
-      fileBlake3: spec.fileBlake3Hex,
-    };
-
-    const initRes = await fetch("/api/shares/init", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        qrType: spec.mode === "single" ? "single" : "multi",
-        fileName: spec.name,
-        fileSize: spec.originalSize,
-        qrCount: spec.totalShards,
-        protocolVersion: 2,
-        totalAssets: spec.totalShards,
-        manifest,
-      }),
-    });
-    const initData = await initRes.json();
-    if (!initRes.ok) throw new Error(initData.error || "Could not initialize online share");
-
-    let cursor = 0;
-    let dataCursor = 0;
-    let uploaded = 0;
-
-    try {
-      for (const [d, p] of spec.plan) {
-        const slice = await reader.readSlice(dataCursor, d * spec.shardLen);
-        dataCursor += d * spec.shardLen;
-        const shards = await pool.call(
-          {
-            type: "rs-encode-group",
-            spec,
-            gdata: d,
-            gparity: p,
-            startIndex: cursor,
-            dataBytes: slice.buffer,
-            renderBitmaps: false,
-          },
-          [slice.buffer],
-          { workerIndex: 0 },
-        );
-        cursor += d + p;
-
-        const rendered = await pool.call(
-          {
-            type: "render-batch",
-            format: "png",
-            items: shards.map((s) => ({
-              index: s.index,
-              version: s.version,
-              ecc: s.ecc,
-              payload: s.payload,
-            })),
-          },
-          shards.map((s) => s.payload),
-          { workerIndex: 0 },
-        );
-
-        // Send in <= 6 MB HTTP chunks using binary chunk framing
-        let batch = [];
-        let batchBytes = 5;
-        const flushChunk = async () => {
-          if (!batch.length) return;
-          const buf = new Uint8Array(batchBytes);
-          const v = new DataView(buf.buffer);
-          buf[0] = 1;
-          v.setUint32(1, batch.length, true);
-          let o = 5;
-          for (const it of batch) {
-            v.setUint32(o, it.seq, true);
-            buf[o + 4] = 1; // PNG
-            v.setUint16(o + 5, it.nameBytes.length, true);
-            buf.set(it.nameBytes, o + 7);
-            o += 7 + it.nameBytes.length;
-            v.setUint32(o, it.bytes.length, true);
-            buf.set(it.bytes, o + 4);
-            o += 4 + it.bytes.length;
-          }
-          const res = await fetch(initData.chunkEndpoint, {
-            method: "POST",
-            headers: { "content-type": "application/octet-stream" },
-            body: buf,
-          });
-          if (!res.ok) {
-            const errJson = await res.json().catch(() => ({}));
-            throw new Error(errJson.error || "Chunk upload failed");
-          }
-          uploaded += batch.length;
-          const pct = Math.round((uploaded / spec.totalShards) * 100);
-          $("#create-bar").style.width = `${pct}%`;
-          $("#create-pct").textContent = `${pct}%`;
-          $("#create-progress-sub").textContent = `${uploaded} / ${spec.totalShards} assets uploaded`;
-          batch = [];
-          batchBytes = 5;
-        };
-
-        for (const item of rendered) {
-          const bytes = new Uint8Array(item.bytes);
-          const nameBytes = enc.encode(`qr-${String(item.index + 1).padStart(4, "0")}.png`);
-          const recLen = 4 + 1 + 2 + nameBytes.length + 4 + bytes.length;
-          if (batch.length >= 64 || batchBytes + recLen > 6 * 1024 * 1024) {
-            await flushChunk();
-          }
-          batch.push({ seq: item.index, nameBytes, bytes });
-          batchBytes += recLen;
-        }
-        await flushChunk();
-      }
-    } finally {
-      await reader.close();
-    }
-
-    const finRes = await fetch(initData.finalizeEndpoint, { method: "POST" });
-    const finData = await finRes.json();
-    if (!finRes.ok) throw new Error(finData.error || "Could not finalize share");
-
-    const fullUrl = new URL(finData.path, window.location.origin).href;
-    $("#share-result-box").hidden = false;
-    $("#share-link-input").value = fullUrl;
-    $("#open-share-link").href = finData.path;
-    $("#share-link-meta").textContent =
-      `${finData.assetCount} codes uploaded · expires ${new Date(finData.expiresAt).toLocaleTimeString()}`;
-    setStatus(createStatus, "1-hour temporary share link ready.", "is-good");
-  } catch (err) {
-    setStatus(createStatus, err instanceof Error ? err.message : "Share upload failed.", "is-error");
-  } finally {
-    shareBtn.disabled = false;
-    setCreateBusy(false);
-  }
-});
-
-$("#copy-share-link").addEventListener("click", async () => {
-  const val = $("#share-link-input").value;
-  if (!val) return;
-  await navigator.clipboard?.writeText(val).catch(() => undefined);
-  $("#copy-share-link").textContent = "Copied";
-  setTimeout(() => {
-    $("#copy-share-link").textContent = "Copy";
-  }, 1800);
-});
-
 // ── Receive Tab ─────────────────────────────────────────────────────────────
 
 const imageInput = $("#qr-images");
@@ -1157,72 +957,6 @@ $("#rebuild-button").addEventListener("click", async () => {
     updateCoverageUI();
   }
 });
-
-// ── /s/:token Temporary Share Viewer ────────────────────────────────────────
-
-async function initSharedRouteIfPresent() {
-  const match = window.location.pathname.match(/^\/s\/([A-Za-z0-9_-]{43})$/);
-  if (!match) return;
-  const token = match[1];
-  const panel = $("#shared-view-panel");
-  panel.hidden = false;
-  const bundleUrl = `/api/shares/${token}/bundle`;
-  $("#shared-download-bundle").href = bundleUrl;
-
-  try {
-    const res = await fetch(`/api/shares/${token}`);
-    const data = await res.json();
-    if (!res.ok) {
-      $("#shared-title").textContent = res.status === 410 ? "This temporary share has expired" : "Share unavailable";
-      setStatus($("#shared-status"), data.error || "Not found", "is-error");
-      $("#shared-download-bundle").hidden = true;
-      $("#shared-import-rebuild").hidden = true;
-      return;
-    }
-
-    $("#shared-title").textContent = `${data.fileName} (${formatSize(data.fileSize)})`;
-    $("#shared-meta").textContent =
-      `Protocol v${data.protocolVersion || 1} · ${data.qrCount} QR codes · expires ${new Date(data.expiresAt).toLocaleTimeString()}`;
-
-    const grid = $("#shared-assets-grid");
-    grid.innerHTML = "";
-    for (const asset of (data.assets || []).slice(0, 60)) {
-      const card = document.createElement("div");
-      card.className = "shared-asset-card";
-      if (asset.ext === "png" || asset.ext === "svg") {
-        const img = document.createElement("img");
-        img.loading = "lazy";
-        img.alt = `QR code #${asset.sequence + 1}`;
-        img.src = `/api/shares/${token}/assets/${asset.sequence}?inline=1`;
-        card.append(img);
-      }
-      const cap = document.createElement("span");
-      cap.textContent = `#${asset.sequence + 1}`;
-      card.append(cap);
-      grid.append(card);
-    }
-    if ((data.assets?.length || 0) > 60) {
-      setStatus($("#shared-status"), `Showing first 60 previews; download ZIP bundle for all ${data.assets.length} codes.`);
-    }
-
-    $("#shared-import-rebuild").addEventListener("click", async () => {
-      try {
-        setStatus($("#shared-status"), "Downloading bundle into local Rebuild tool…");
-        const bundleRes = await fetch(bundleUrl);
-        if (!bundleRes.ok) throw new Error("Could not download bundle");
-        const blob = await bundleRes.blob();
-        const file = new File([blob], `${data.fileName}-qrs.zip`, { type: "application/zip" });
-        switchTab("receive");
-        receiveState = null;
-        await handleReceiveInputFiles([file], false);
-      } catch (err) {
-        setStatus($("#shared-status"), err instanceof Error ? err.message : "Import failed", "is-error");
-      }
-    });
-  } catch (err) {
-    setStatus($("#shared-status"), err instanceof Error ? err.message : "Could not load share", "is-error");
-  }
-}
 
 // ── Steganography Tab (Rust WASM QST1 Single PNG + QST2 Multi-PNG ZIP64) ─
 
